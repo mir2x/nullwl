@@ -7,6 +7,10 @@
  *
  * Whitespace around the key and the value is ignored. Values run to the end
  * of the line, so they may contain '#' and ',' freely.
+ *
+ * "include = file" reads another file at that point, so later lines override
+ * it. "~/x" is under $HOME, "/x" is absolute, "x" is relative to the including
+ * file. Includes nest up to 8 levels.
  */
 #ifndef CONF_H
 #define CONF_H

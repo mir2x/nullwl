@@ -26,15 +26,19 @@ Community patches from the dwl patch collection
 (<https://codeberg.org/dwl/dwl-patches>), each written by its own author, listed
 there with their names. The patches applied here are:
 
-bar, awesomebar, autostart, movestack, setrule, pertag, swallow,
-simple_scratchpad, vanitygaps, hide_vacant_tags, bar-systray, alwayscenter.
+autostart, movestack, setrule, pertag, swallow,
+simple_scratchpad, vanitygaps, hide_vacant_tags, alwayscenter. (The bar and
+systray patches were here once; the bar and tray now live outside the compositor.)
 
 Also from upstream dwl's contributor Guido Cella: IME support (input-method
 and text-input protocols) and a use-after-free fix.
 
-nullwl's own changes: coloured status text in the bar, ordered shutdown with
-child cleanup, a StatusNotifierItem system tray (themed icons, native popup menus with submenus, hover tooltips, scroll), XWayland
-enabled, the Tokyo Night theme, and keybinding changes.
+nullwl's own changes: ordered shutdown with child cleanup, XWayland enabled,
+the Tokyo Night theme, an IPC socket, a config file, and keybinding changes.
+
+The status bar and system tray are separate programs: `null-statusbar` (a
+layer-shell client that uses the IPC) and `null-systray` (StatusNotifier tray,
+menus, tooltips).
 
 ## Configuration
 
@@ -47,13 +51,12 @@ autostart.
 Reload without restarting: `Super+Shift+C`, or `kill -HUP $(pidof nullwl)`.
 The file is reset to the defaults and re-read, so deleting a line really
 removes it. A bad line is reported as `file:line: reason` and skipped.
-Options that are only read at startup (font, bar and tray switches) say so
-when they change.
+Options that are only read at startup say so when they change.
 
 ## IPC
 
 `nullwlctl` talks to a running nullwl over a Unix socket (newline-delimited
-JSON): query monitors, windows and the tray, run any key-binding action, change
+JSON): query monitors and windows, run any key-binding action, change
 options live, and subscribe to events (focus, tags, windows, layout, ...).
 See [IPC.md](IPC.md).
 
@@ -66,8 +69,7 @@ nullwlctl subscribe focus tags
 ## Building
 
 Dependencies: wlroots 0.20 (with libinput, and X11 for XWayland), wayland,
-wayland-protocols, libinput, xkbcommon, pixman, fcft, libdbus, cairo,
-librsvg, xcb and xcb-icccm, and pkg-config. `Xwayland` is needed at runtime.
+wayland-protocols, libinput, xkbcommon, xcb and xcb-icccm, and pkg-config. `Xwayland` is needed at runtime.
 
 ```
 cp config.def.h config.h   # first time only, then edit config.h

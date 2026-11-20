@@ -73,15 +73,32 @@ conf_trim(char *s)
 	return s;
 }
 
-int
-conf_load(const char *path, ConfHandler handler, void *ud)
+#define CONF_MAX_DEPTH 8
+
+/* Where "include = x" looks: "~/x" is under $HOME, "/x" is absolute, anything
+ * else is relative to the directory of the file that includes it. */
+static void
+conf_include_path(const char *from, const char *inc, char *out, size_t len)
+{
+	const char *home = getenv("HOME"), *slash;
+
+	if (inc[0] == '~' && inc[1] == '/' && home)
+		snprintf(out, len, "%s/%s", home, inc + 2);
+	else if (inc[0] == '/' || !(slash = strrchr(from, '/')))
+		snprintf(out, len, "%s", inc);
+	else
+		snprintf(out, len, "%.*s/%s", (int)(slash - from), from, inc);
+}
+
+static int
+conf_load_depth(const char *path, ConfHandler handler, void *ud, int depth)
 {
 	FILE *f;
-	char *buf = NULL, *line, *eq, *key, *val;
+	char *buf = NULL, *line, *eq, *key, *val, inc[4096];
 	size_t cap = 0;
 	ssize_t len;
 	ConfPos pos = { path, 0 };
-	int errors = 0;
+	int errors = 0, r;
 
 	if (!(f = fopen(path, "r")))
 		return -1;
@@ -104,12 +121,36 @@ conf_load(const char *path, ConfHandler handler, void *ud)
 			errors++;
 			continue;
 		}
+		if (!strcmp(key, "include")) {
+			if (!*val) {
+				conf_error(&pos, "include: expected a file name");
+				errors++;
+			} else if (depth >= CONF_MAX_DEPTH) {
+				conf_error(&pos, "include: nested more than %d deep (a cycle?)", CONF_MAX_DEPTH);
+				errors++;
+			} else {
+				conf_include_path(path, val, inc, sizeof inc);
+				if ((r = conf_load_depth(inc, handler, ud, depth + 1)) < 0) {
+					conf_error(&pos, "include: cannot open %s: %s", inc, strerror(errno));
+					errors++;
+				} else {
+					errors += r;
+				}
+			}
+			continue;
+		}
 		if (handler(key, val, &pos, ud))
 			errors++;
 	}
 	free(buf);
 	fclose(f);
 	return errors;
+}
+
+int
+conf_load(const char *path, ConfHandler handler, void *ud)
+{
+	return conf_load_depth(path, handler, ud, 0);
 }
 
 int

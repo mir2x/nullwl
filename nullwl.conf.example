@@ -5,8 +5,11 @@
 # A line that fails to parse is logged as "file:line: reason" and skipped.
 # '#' starts a comment only at the beginning of a line.
 
+# include = theme.conf   # read another file here; later lines override it.
+#                          "~/x" is under $HOME, "/x" absolute, "x" relative to this file.
+#                          Meant for generated files (e.g. a theme tool's colors).
+
 # ---- look -----------------------------------------------------------------
-font            = monospace:size=12
 borderpx        = 1
 gap_inner_h     = 10
 gap_inner_v     = 10
@@ -27,14 +30,6 @@ color.hid.border  = #2e7cf7ff
 color.urg.fg      = #ffffffff
 color.urg.bg      = #ff453aff
 color.urg.border  = #ff453aff
-
-# Bar status text on the right: a command that prints one line per update
-# (the newest line is shown). Colours: ^fg(rrggbb) ^bg(rrggbb), ^fg() ^bg() to reset.
-# Without it the bar reads stdin, as dwl does. Takes effect at startup.
-# status_cmd = my-status-script
-
-# Icon theme for the tray (default: the GTK setting gtk-icon-theme-name)
-# icon_theme = Papirus-Dark
 
 # ---- behaviour ------------------------------------------------------------
 sloppyfocus     = true
@@ -105,11 +100,8 @@ bind = NONE, XF86AudioMute, spawn, pactl set-sink-mute @DEFAULT_SINK@ toggle
 
 # ---- mouse bindings -------------------------------------------------------
 # mousebind = context, MODS, button, action[, argument]
-#   context: tag ltsymbol status title client root tray
+#   context: client root
 #   button:  btn_left btn_right btn_middle btn_side btn_extra
-# Tray: left = activate (or open the menu for menu-only items), middle = secondary
-# activate, right = menu. These are the built-in defaults.
-# mousebind = tray, NONE, btn_middle, traysecondary
 # mousebind = client, SUPER, btn_left, moveresize, move
 # mousebind = client, SUPER, btn_right, moveresize, resize
 

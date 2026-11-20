@@ -4,13 +4,8 @@ nullwl's own changes are listed here. For dwl's history before the fork point
 (49ca434), see https://codeberg.org/dwl/dwl.
 
 ## Unreleased
-- `status_cmd` option: nullwl runs the status program itself (no more `dwl < <(status)`), shows its newest line, stops it on exit. Reading stdin still works.
+- Config: `include = file` reads another file (nesting up to 8); `~/`, absolute and relative-to-includer paths. IPC `version` reports `features`.
+- `XDG_CURRENT_DESKTOP` now defaults to `nullwl:wlroots` (was `wlroots`): the portal still matches wlr, and `~/.config/xdg-desktop-portal/nullwl-portals.conf` is picked up.
 - `config.h` is regenerated whenever `config.def.h` changes.
-- Tray: freedesktop icon theme lookup (SVG and PNG, `icon_theme` option), `IconName`,
-  `Status`, attention icons, live updates; items using well-known bus names
-  (Qt, KDE) can now register; exact click targets; middle click and scroll.
-- Tray menus are drawn by nullwl (checkmarks, radios, icons, submenus, keyboard
-  and wheel navigation) instead of piping to rofi.
-- Tray: hover tooltips (the ToolTip property, else the title) after 500 ms; HTML markup in the description is stripped.
-- IPC: `popup` command, richer `get tray`, `dump-tray`.
+- The built-in bar and system tray are gone: they moved out to `null-statusbar` and `null-systray`, which talk to nullwl over the IPC. Removed: the `font`, `showbar`, `topbar`, `showsystray`, `status_cmd`, `systray_spacing` and `icon_theme` options, the `togglebar` and `tray*` actions, the `tag`/`ltsymbol`/`status`/`title`/`tray` mousebind contexts, IPC `get tray`, `popup`, `dump-tray` and the `tray` event. The `color.*` options stay (window borders). Dependencies on fcft, libdbus, cairo and librsvg are dropped.
 - Forked from dwl 49ca434 (v0.8-12, wlroots 0.20) and renamed to nullwl.

@@ -2,12 +2,10 @@
  * See LICENSE file for copyright and license details.
  */
 #include <fcntl.h>
-#include <dbus/dbus.h>
 #include <getopt.h>
 #include <libinput.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
-#include <libdrm/drm_fourcc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,12 +74,6 @@
 
 #include "xdg-shell-protocol.h"
 #include "util.h"
-#include "drwl.h"
-#include "dbus.h"
-#include "systray/item.h"
-#include "systray/themeicon.h"
-#include "systray/tray.h"
-#include "systray/watcher.h"
 
 /* macros */
 #define MAX(A, B)               ((A) > (B) ? (A) : (B))
@@ -93,16 +85,15 @@
 #define TAGMASK                 ((1u << LENGTH(tags)) - 1)
 #define LISTEN(E, L, H)         wl_signal_add((E), ((L)->notify = (H), (L)))
 #define LISTEN_STATIC(E, H)     do { struct wl_listener *_l = ecalloc(1, sizeof(*_l)); _l->notify = (H); wl_signal_add((E), _l); } while (0)
-#define PREFIX(str, prefix)     !strncmp(str, prefix, strlen(prefix))
-#define TEXTW(mon, text)        (drwl_font_getwidth(mon->drw, text) + mon->lrpad)
 #define BORDERPX(C)             (borderpx + ((C)->swallowing ? (int)ceilf(swallowborder * (C)->swallowing->bw) : 0))
 
 /* enums */
 enum { SchemeNorm, SchemeSel, SchemeHid, SchemeUrg }; /* color schemes */
+enum { ColFg, ColBg, ColBorder }; /* colorscheme index */
 enum { CurNormal, CurPressed, CurMove, CurResize }; /* cursor */
 enum { XDGShell, LayerShell, X11 }; /* client types */
 enum { LyrBg, LyrBottom, LyrTile, LyrFloat, LyrTop, LyrFS, LyrOverlay, LyrIMPopup, LyrBlock, NUM_LAYERS }; /* scene layers */
-enum { ClkTagBar, ClkLtSymbol, ClkStatus, ClkTitle, ClkClient, ClkRoot, ClkTray }; /* clicks */
+enum { ClkClient, ClkRoot }; /* clicks */
 
 typedef union {
 	int i;
@@ -213,19 +204,10 @@ typedef struct {
 	void (*arrange)(Monitor *);
 } Layout;
 
-typedef struct {
-	struct wlr_buffer base;
-	struct wl_listener release;
-	bool busy;
-	Img *image;
-	uint32_t data[];
-} Buffer;
-
 struct Monitor {
 	struct wl_list link;
 	struct wlr_output *wlr_output;
 	struct wlr_scene_output *scene_output;
-	struct wlr_scene_buffer *scene_buffer; /* bar buffer */
 	struct wlr_scene_rect *fullscreen_bg; /* See createmon() for info */
 	struct wl_listener frame;
 	struct wl_listener destroy;
@@ -233,13 +215,6 @@ struct Monitor {
 	struct wl_listener destroy_lock_surface;
 	struct wlr_session_lock_surface_v1 *lock_surface;
 	struct wlr_box m; /* monitor area, layout-relative */
-	struct {
-		int width, height;
-		int real_width, real_height; /* non-scaled */
-		float scale;
-        int bt, btw; /* awesome bar */
-	} b; /* bar area */
-	Tray *tray;
 	struct wlr_box w; /* window area, layout-relative */
 	struct wl_list layers[4]; /* LayerSurface.link */
 	const Layout *lt[2];
@@ -256,9 +231,6 @@ struct Monitor {
 	int nmaster;
 	char ltsymbol[16];
 	int asleep;
-	Drwl *drw;
-	Buffer *pool[2];
-	int lrpad;
 };
 
 typedef struct {
@@ -305,13 +277,6 @@ static void arrangelayer(Monitor *m, struct wl_list *list,
 static void arrangelayers(Monitor *m);
 static void autostartexec(void);
 static void axisnotify(struct wl_listener *listener, void *data);
-static bool baracceptsinput(struct wlr_scene_buffer *buffer, double *sx, double *sy);
-static void bufdestroy(struct wlr_buffer *buffer);
-static bool bufdatabegin(struct wlr_buffer *buffer, uint32_t flags,
-		void **data, uint32_t *format, size_t *stride);
-static void bufdataend(struct wlr_buffer *buffer);
-static Buffer *bufmon(Monitor *m);
-static void bufrelease(struct wl_listener *listener, void *data);
 static void buttonpress(struct wl_listener *listener, void *data);
 static void chvt(const Arg *arg);
 static void checkidleinhibitor(struct wlr_surface *exclude);
@@ -350,11 +315,6 @@ static void destroypointerconstraint(struct wl_listener *listener, void *data);
 static void destroysessionlock(struct wl_listener *listener, void *data);
 static void destroykeyboardgroup(struct wl_listener *listener, void *data);
 static Monitor *dirtomon(enum wlr_direction dir);
-static void drawbar(Monitor *m);
-static void drawbars(void);
-static int drawstatus(Monitor *m, int traywidth);
-static int statuspass(Monitor *m, int x, int draw);
-static int statuswidth(Monitor *m);
 static void focusclient(Client *c, int lift);
 static void focusmon(const Arg *arg);
 static void focusstack(const Arg *arg, int hid);
@@ -417,14 +377,11 @@ static void show(const Arg *arg);
 static void showall(const Arg *arg);
 static void spawn(const Arg *arg);
 static void startdrag(struct wl_listener *listener, void *data);
-static int statusin(int fd, unsigned int mask, void *data);
-static int startstatus(void);
 static void swallow(Client *c, Client *toswallow);
 static void tag(const Arg *arg);
 static void tagmon(const Arg *arg);
 static Client *termforwin(Client *c);
 static void tile(Monitor *m);
-static void togglebar(const Arg *arg);
 static void togglefloating(const Arg *arg);
 static void togglefullscreen(const Arg *arg);
 static void togglegaps(const Arg *arg);
@@ -433,16 +390,11 @@ static void toggleautoswallow(const Arg *arg);
 static void togglescratchpad(const Arg *arg);
 static void toggletag(const Arg *arg);
 static void toggleview(const Arg *arg);
-static void trayactivate(const Arg *arg);
-static void traymenu(const Arg *arg);
-static void traysecondary(const Arg *arg);
-static void traynotify(void *data);
 static void togglewin(const Arg *arg);
 static void unlocksession(struct wl_listener *listener, void *data);
 static void unmaplayersurfacenotify(struct wl_listener *listener, void *data);
 static void unmapnotify(struct wl_listener *listener, void *data);
 static void updatemons(struct wl_listener *listener, void *data);
-static void updatebar(Monitor *m);
 static void updatetitle(struct wl_listener *listener, void *data);
 static void urgent(struct wl_listener *listener, void *data);
 static void view(const Arg *arg);
@@ -455,7 +407,6 @@ static void zoom(const Arg *arg);
 
 /* variables */
 static pid_t child_pid = -1;
-static pid_t status_pid = -1; /* the status_cmd process group */
 static int locked;
 static void *exclusive_focus;
 static struct wl_display *dpy;
@@ -508,19 +459,6 @@ static struct wlr_box sgeom;
 static struct wl_list mons;
 static Monitor *selmon;
 static int enablegaps = 1;   /* enables gaps, used by togglegaps */
-
-static char stext[512];
-static struct wl_event_source *status_event_source;
-
-static DBusConnection *bus_conn;
-static struct wl_event_source *bus_source;
-static Watcher watcher = {.running = 0};
-
-static const struct wlr_buffer_impl buffer_impl = {
-    .destroy = bufdestroy,
-    .begin_data_ptr_access = bufdatabegin,
-    .end_data_ptr_access = bufdataend,
-};
 
 /* global event handlers */
 static struct wl_listener cursor_axis = {.notify = axisnotify};
@@ -607,7 +545,6 @@ static uint32_t nextclientid;
 
 /* IPC: commands, state snapshots and events */
 #include "ipcstate.h"
-#include "popup.h"
 
 struct Pertag {
 	unsigned int curtag, prevtag; /* current and previous tag */
@@ -752,11 +689,6 @@ arrangelayers(Monitor *m)
 	if (!m->wlr_output->enabled)
 		return;
 
-	if (m->scene_buffer->node.enabled) {
-		usable_area.height -= m->b.real_height;
-		usable_area.y += topbar ? m->b.real_height : 0;
-	}
-
 	/* Arrange exclusive surfaces from top->bottom */
 	for (i = 3; i >= 0; i--)
 		arrangelayer(m, &m->layers[i], &usable_area, 1);
@@ -813,34 +745,8 @@ axisnotify(struct wl_listener *listener, void *data)
 	/* This event is forwarded by the cursor when a pointer emits an axis event,
 	 * for example when you move the scroll wheel. */
 	struct wlr_pointer_axis_event *event = data;
-	struct wlr_scene_node *node;
-	struct wlr_scene_buffer *buffer;
-	Monitor *m;
-	Client *under = NULL;
-	tip_reset();
-	if (popup_active()) {
-		popup_scroll(cursor->x, cursor->y, event->delta);
-		return;
-	}
 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
 
-	/* Scrolling over a tray icon goes to that icon's application, not to a window */
-	xytonode(cursor->x, cursor->y, NULL, &under, NULL, NULL, NULL);
-	if (!under && !locked && !exclusive_focus && (m = xytomon(cursor->x, cursor->y)) && m->tray
-			&& (node = wlr_scene_node_at(&layers[LyrBottom]->node, cursor->x, cursor->y, NULL, NULL))
-			&& (buffer = wlr_scene_buffer_from_node(node)) && buffer == m->scene_buffer) {
-		int tw = tray_get_width(m->tray);
-		int cx = (int)((cursor->x - m->m.x) * m->wlr_output->scale);
-		if (tw > 0 && cx > m->b.width - tw) {
-			int idx = tray_index_at(m->tray, cx - (m->b.width - tw));
-			if (idx >= 0 && event->delta) {
-				/* SNI: positive is up/away, the opposite of wayland's down-is-positive */
-				tray_scroll(m->tray, (unsigned int)idx, event->delta > 0 ? -120 : 120,
-						event->orientation == WL_POINTER_AXIS_HORIZONTAL_SCROLL);
-				return;
-			}
-		}
-	}
 	/* TODO: allow usage of scroll wheel for mousebindings, it can be implemented
 	 * by checking the event's orientation and the delta of the event */
 	/* Notify the client with pointer focus of the axis event. */
@@ -849,102 +755,17 @@ axisnotify(struct wl_listener *listener, void *data)
 			event->delta_discrete, event->source, event->relative_direction);
 }
 
-bool
-baracceptsinput(struct wlr_scene_buffer *buffer, double *sx, double *sy)
-{
-	return true;
-}
-
-void
-bufdestroy(struct wlr_buffer *wlr_buffer)
-{
-	Buffer *buf = wl_container_of(wlr_buffer, buf, base);
-	if (buf->busy)
-		wl_list_remove(&buf->release.link);
-	drwl_image_destroy(buf->image);
-	free(buf);
-}
-
-bool
-bufdatabegin(struct wlr_buffer *wlr_buffer, uint32_t flags,
-		void **data, uint32_t *format, size_t *stride)
-{
-	Buffer *buf = wl_container_of(wlr_buffer, buf, base);
-
-	if (flags & WLR_BUFFER_DATA_PTR_ACCESS_WRITE) return false;
-
-	*data   = buf->data;
-	*stride = wlr_buffer->width * 4;
-	*format = DRM_FORMAT_ARGB8888;
-
-	return true;
-}
-
-void
-bufdataend(struct wlr_buffer *wlr_buffer)
-{
-}
-
-Buffer *
-bufmon(Monitor *m)
-{
-	size_t i;
-	Buffer *buf = NULL;
-
-	for (i = 0; i < LENGTH(m->pool); i++) {
-		if (m->pool[i]) {
-			if (m->pool[i]->busy)
-				continue;
-			buf = m->pool[i];
-			break;
-		}
-
-		buf = ecalloc(1, sizeof(Buffer) + (m->b.width * 4 * m->b.height));
-		buf->image = drwl_image_create(NULL, m->b.width, m->b.height, buf->data);
-		wlr_buffer_init(&buf->base, &buffer_impl, m->b.width, m->b.height);
-		m->pool[i] = buf;
-		break;
-	}
-	if (!buf)
-		return NULL;
-
-	buf->busy = true;
-	LISTEN(&buf->base.events.release, &buf->release, bufrelease);
-	wlr_buffer_lock(&buf->base);
-	drwl_setimage(m->drw, buf->image);
-	return buf;
-}
-
-void
-bufrelease(struct wl_listener *listener, void *data)
-{
-	Buffer *buf = wl_container_of(listener, buf, release);
-	buf->busy = false;
-	wl_list_remove(&buf->release.link);
-}
-
 void
 buttonpress(struct wl_listener *listener, void *data)
 {
-	unsigned int i = 0, x = 0, occ = 0;
-	double cx;
 	unsigned int click;
 	struct wlr_pointer_button_event *event = data;
 	struct wlr_keyboard *keyboard;
-	struct wlr_scene_node *node;
-	struct wlr_scene_buffer *buffer;
 	uint32_t mods;
-	Arg arg = {0};
-	Client *c, *oc;
+	Client *c;
 	const Button *b;
-	int traywidth;
 
 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
-
-	tip_reset();
-	if (popup_active() && popup_button(cursor->x, cursor->y,
-			event->state == WL_POINTER_BUTTON_STATE_PRESSED))
-		return;
 
 	click = ClkRoot;
 	xytonode(cursor->x, cursor->y, NULL, &c, NULL, NULL, NULL);
@@ -958,55 +779,6 @@ buttonpress(struct wl_listener *listener, void *data)
 		if (locked)
 			break;
 
-		if (!c && !exclusive_focus &&
-			(node = wlr_scene_node_at(&layers[LyrBottom]->node, cursor->x, cursor->y, NULL, NULL)) &&
-			(buffer = wlr_scene_buffer_from_node(node)) && buffer == selmon->scene_buffer) {
-			cx = (cursor->x - selmon->m.x) * selmon->wlr_output->scale;
-			traywidth = tray_get_width(selmon->tray);
-			wl_list_for_each(oc, &clients, link) {
-				if (oc->mon != selmon)
-					continue;
-				occ |= oc->tags == TAGMASK ? 0 : oc->tags;
-			}
-			do {
-				if (!(occ & 1 << i || selmon->tagset[selmon->seltags] & 1 << i))
-					continue;
-				x += TEXTW(selmon, tags[i]);
-			} while (cx >= x && ++i < LENGTH(tags));
-			if (i < LENGTH(tags)) {
-				click = ClkTagBar;
-				arg.ui = 1 << i;
-			} else if (cx < x + TEXTW(selmon, selmon->ltsymbol))
-				click = ClkLtSymbol;
-			else if (traywidth > 0 && cx > selmon->b.width - traywidth) {
-				click = ClkTray;
-				arg.ui = (unsigned int)tray_index_at(selmon->tray, (int)cx - (selmon->b.width - traywidth));
-			} else if (cx > selmon->b.width - traywidth - statuswidth(selmon)) {
-				click = ClkStatus;
-			} else {
-                int nvis = selmon->b.bt;
-				int base = nvis ? selmon->b.btw / nvis : 0;
-				int remainder = nvis ? selmon->b.btw % nvis : 0;
-				int idx = 0;
-                int tabw = 0;
-
-                x += TEXTW(selmon, selmon->ltsymbol);
-                wl_list_for_each(c, &clients, link) {
-                    if (!VISIBLE(c, selmon))
-                        continue;
-                    tabw = base + (idx < remainder ? 1 : 0);
-                    idx++;
-                    x += tabw;
-                    if (cx < x) {
-                        arg.v = c;
-                        break;
-                    }
-                }
-                if (arg.v)
-                    click = ClkTitle;
-            }
-		}
-
 		/* Change focus if the button was _pressed_ over a client */
 		xytonode(cursor->x, cursor->y, NULL, &c, NULL, NULL, NULL);
 		if (click == ClkClient && (!client_is_unmanaged(c) || client_wants_focus(c)))
@@ -1016,10 +788,7 @@ buttonpress(struct wl_listener *listener, void *data)
 		mods = keyboard ? wlr_keyboard_get_modifiers(keyboard) : 0;
 		for (b = buttons; b < buttons + nbuttons; b++) {
 			if (CLEANMASK(mods) == CLEANMASK(b->mod) && event->button == b->button && click == b->click && b->func) {
-                if ((click == ClkTitle || click == ClkTray) && b->arg.i == 0)
-				    b->func(&arg);
-				else
-                    b->func(click == ClkTagBar && b->arg.i == 0 ? &arg : &b->arg);
+				b->func(&b->arg);
 				return;
 			}
 		}
@@ -1083,8 +852,6 @@ stopchildren(void)
 			kill(autostart_pids[i], SIGTERM);
 	if (child_pid > 0)
 		kill(-child_pid, SIGTERM);
-	if (status_pid > 0)
-		kill(-status_pid, SIGTERM);
 
 	for (n = 0; n < 100; n++) {
 		alive = 0;
@@ -1098,10 +865,6 @@ stopchildren(void)
 			alive = 1;
 		else
 			child_pid = 0;
-		if (status_pid > 0 && waitpid(status_pid, NULL, WNOHANG) == 0)
-			alive = 1;
-		else
-			status_pid = 0;
 		if (!alive)
 			return;
 		nanosleep(&ts, NULL);
@@ -1118,11 +881,6 @@ stopchildren(void)
 		fprintf(stderr, "nullwl: startup command pid %d ignored SIGTERM, killing\n", child_pid);
 		kill(-child_pid, SIGKILL);
 		waitpid(child_pid, NULL, WNOHANG);
-	}
-	if (status_pid > 0) {
-		fprintf(stderr, "nullwl: status command pid %d ignored SIGTERM, killing\n", status_pid);
-		kill(-status_pid, SIGKILL);
-		waitpid(status_pid, NULL, WNOHANG);
 	}
 }
 
@@ -1146,13 +904,6 @@ cleanup(void)
 
 	destroykeyboardgroup(&kb_group->destroy, NULL);
 
-	if (watcher.running)
-		watcher_stop(&watcher);
-
-	if (showbar && showsystray) {
-		stopbus(bus_conn, bus_source);
-		dbus_connection_unref(bus_conn);
-	}
 	input_method_relay_finish(input_method_relay);
 	input_method_relay = NULL;
 
@@ -1166,7 +917,6 @@ cleanup(void)
 	   to avoid destroying them with an invalid scene output. */
 	wlr_scene_node_destroy(&scene->tree.node);
 
-	drwl_fini();
 	fprintf(stderr, "nullwl: cleanup: done\n");
 }
 
@@ -1177,23 +927,12 @@ cleanupmon(struct wl_listener *listener, void *data)
 	LayerSurface *l, *tmp;
 	size_t i;
 
-	popup_dismiss(0);
-	tip_reset();
 	ipc_changed();
 	/* m->layers[i] are intentionally not unlinked */
 	for (i = 0; i < LENGTH(m->layers); i++) {
 		wl_list_for_each_safe(l, tmp, &m->layers[i], link)
 			wlr_layer_surface_v1_destroy(l->layer_surface);
 	}
-
-	for (i = 0; i < LENGTH(m->pool); i++)
-		wlr_buffer_drop(&m->pool[i]->base);
-
-	if (showsystray)
-		destroytray(m->tray);
-
-	drwl_setimage(m->drw, NULL);
-	drwl_destroy(m->drw);
 
 	wl_list_remove(&m->destroy.link);
 	wl_list_remove(&m->frame.link);
@@ -1208,7 +947,6 @@ cleanupmon(struct wl_listener *listener, void *data)
 	free(m->pertag);
 	closemon(m);
 	wlr_scene_node_destroy(&m->fullscreen_bg->node);
-	wlr_scene_node_destroy(&m->scene_buffer->node);
 	free(m);
 }
 
@@ -1275,7 +1013,6 @@ closemon(Monitor *m)
 			setmon(c, selmon, c->tags);
 	}
 	focusclient(focustop(selmon), 1);
-	drawbars();
 }
 
 void
@@ -1555,15 +1292,7 @@ createmon(struct wl_listener *listener, void *data)
 	wlr_output_commit_state(wlr_output, &state);
 	wlr_output_state_finish(&state);
 
-	if (!(m->drw = drwl_create()))
-		die("failed to create drwl context");
-
-	m->scene_buffer = wlr_scene_buffer_create(layers[LyrBottom], NULL);
-	m->scene_buffer->point_accepts_input = baracceptsinput;
-	updatebar(m);
-
 	wl_list_insert(&mons, &m->link);
-	drawbars();
 
 	m->pertag = calloc(1, sizeof(Pertag));
 	m->pertag->curtag = m->pertag->prevtag = 1;
@@ -1928,227 +1657,6 @@ dirtomon(enum wlr_direction dir)
 }
 
 void
-drawbar(Monitor *m)
-{
-	int traywidth = 0;
-	int x, w, tw = 0, n = 0;
-	uint32_t i, occ = 0, urg = 0;
-	Client *c;
-	Buffer *buf;
-
-	if (!m->scene_buffer->node.enabled)
-		return;
-	if (!(buf = bufmon(m)))
-		return;
-
-	traywidth = tray_get_width(m->tray);
-
-	/* draw status first so it can be overdrawn by tags later */
-	if (m == selmon) /* status is only drawn on selected monitor */
-		tw = drawstatus(m, traywidth);
-
-	wl_list_for_each(c, &clients, link) {
-		if (c->mon != m)
-			continue;
-        if (VISIBLE(c, m))
-            n++;
-		occ |= c->tags == TAGMASK ? 0 : c->tags;
-		if (c->isurgent)
-			urg |= c->tags;
-	}
-	x = 0;
-	c = focustop(m);
-	for (i = 0; i < LENGTH(tags); i++) {
-		if (!(occ & 1 << i || m->tagset[m->seltags] & 1 << i))
-			continue;
-		w = TEXTW(m, tags[i]);
-		drwl_setscheme(m->drw, colors[m->tagset[m->seltags] & 1 << i ? SchemeSel : SchemeNorm]);
-		drwl_text(m->drw, x, 0, w, m->b.height, m->lrpad / 2, tags[i], urg & 1 << i);
-		x += w;
-	}
-	w = TEXTW(m, m->ltsymbol);
-	drwl_setscheme(m->drw, colors[SchemeNorm]);
-	x = drwl_text(m->drw, x, 0, w, m->b.height, m->lrpad / 2, m->ltsymbol, 0);
-
-	if ((w = m->b.width - (tw + x + traywidth)) > m->b.height) {
-        if (n > 0) {
-            int base = w / n;
-            int remainder = w % n;
-            int tabw;
-            int idx = 0;
-
-            wl_list_for_each(c, &clients, link) {
-                if (!VISIBLE(c, m))
-                    continue;
-                if (c == focustop(m))
-                    drwl_setscheme(m->drw, colors[SchemeSel]);
-                else if (c->ishidden)
-                    drwl_setscheme(m->drw, colors[SchemeHid]);
-                else
-                    drwl_setscheme(m->drw, colors[SchemeNorm]);
-		        tabw = base + (idx < remainder ? 1 : 0);
-		        idx++;
-                drwl_text(m->drw, x, 0, tabw, m->b.height, m->lrpad / 2, client_get_title(c), 0);
-                x += tabw;
-            }
-		} else {
-			drwl_setscheme(m->drw, colors[SchemeNorm]);
-			drwl_rect(m->drw, x, 0, w, m->b.height, 1, 1);
-		}
-	}
-
-    m->b.bt = n;
-    m->b.btw = w;
-
-	if (traywidth > 0) {
-		pixman_image_composite32(PIXMAN_OP_SRC,
-		                         m->tray->image, NULL, m->drw->image,
-		                         0, 0,
-		                         0, 0,
-		                         m->b.width - traywidth, 0,
-		                         traywidth, m->b.height);
-	}
-
-	wlr_scene_buffer_set_dest_size(m->scene_buffer,
-		m->b.real_width, m->b.real_height);
-	wlr_scene_node_set_position(&m->scene_buffer->node, m->m.x,
-		m->m.y + (topbar ? 0 : m->m.height - m->b.real_height));
-	wlr_scene_buffer_set_buffer(m->scene_buffer, &buf->base);
-	wlr_buffer_unlock(&buf->base);
-}
-
-void
-traynotify(void *data)
-{
-	Monitor *m = data;
-
-	ipc_changed();
-	drawbar(m);
-}
-
-void
-trayactivate(const Arg *arg)
-{
-	tray_click(selmon->tray, arg->ui, TrayLeft, (int)cursor->x, (int)cursor->y, popup_open);
-}
-
-void
-traysecondary(const Arg *arg)
-{
-	tray_click(selmon->tray, arg->ui, TrayMiddle, (int)cursor->x, (int)cursor->y, popup_open);
-}
-
-void
-traymenu(const Arg *arg)
-{
-	tray_click(selmon->tray, arg->ui, TrayRight, (int)cursor->x, (int)cursor->y, popup_open);
-}
-
-/* Walks stext the way it is drawn, honouring ^fg(rrggbb) ^bg(rrggbb) and ^fg() ^bg() to
- * reset (from the barcolors patch), and returns the x after the last segment. With draw == 0
- * it only measures. The width must be the sum of the same per-segment widths that get drawn:
- * measuring the whole string at once differs by kerning/rounding, which pushed the last
- * glyph under the tray. */
-int
-statuspass(Monitor *m, int x, int draw)
-{
-	int iw;
-	char *p, *argstart, *argend, *itext;
-	uint32_t scheme[3], *color;
-
-	itext = stext;
-	scheme[0] = colors[SchemeNorm][0];
-	scheme[1] = colors[SchemeNorm][1];
-	if (draw)
-		drwl_setscheme(m->drw, scheme);
-	for (p = stext; *p; p++) {
-		if (PREFIX(p, "^^")) {
-			p++;
-		} else if (PREFIX(p, "^fg(") || PREFIX(p, "^bg(")) {
-			argstart = p + 4;
-			argend = strchr(argstart, ')');
-			if (!argend) { /* ignore this command */
-				p = argstart - 1;
-				continue;
-			}
-
-			*p = '\0';
-			iw = TEXTW(m, itext) - m->lrpad;
-			if (*itext) { /* only draw text if there is something to draw */
-				if (draw)
-					x = drwl_text(m->drw, x, 0, iw, m->b.height, 0, itext, 0);
-				else
-					x += iw;
-			}
-			*p = '^';
-
-			if (draw) {
-				color = PREFIX(p, "^fg(") ? &scheme[0] : &scheme[1];
-				if (argend != argstart) {
-					*argend = '\0';
-					*color = strtoul(argstart, NULL, 16);
-					*color = *color << 8 | 0xff; /* add alpha channel */
-					*argend = ')';
-				} else {
-					*color = 0; /* reset */
-				}
-
-				/* reset color back to normal if none was provided */
-				if (!scheme[0])
-					scheme[0] = colors[SchemeNorm][0];
-				if (!scheme[1])
-					scheme[1] = colors[SchemeNorm][1];
-				drwl_setscheme(m->drw, scheme);
-			}
-
-			itext = argend + 1;
-			p = argend;
-		}
-	}
-	iw = TEXTW(m, itext) - m->lrpad;
-	if (*itext) {
-		if (draw)
-			x = drwl_text(m->drw, x, 0, iw, m->b.height, 0, itext, 0);
-		else
-			x += iw;
-	}
-	return x;
-}
-
-/* width of the drawn status text, plus 2px right padding */
-int
-statuswidth(Monitor *m)
-{
-	return statuspass(m, 0, 0) + 2;
-}
-
-/* draw stext right-aligned, left of the tray */
-int
-drawstatus(Monitor *m, int traywidth)
-{
-	int tw = statuswidth(m);
-	int x = m->b.width - traywidth - tw;
-
-	/* the bar buffer is reused: wipe the whole status area, including the right padding
-	 * that no text segment covers, or pixels from older frames (shifted by the tray
-	 * growing) show up between the clock and the tray */
-	drwl_setscheme(m->drw, colors[SchemeNorm]);
-	drwl_rect(m->drw, x, 0, tw, m->b.height, 1, 1);
-
-	statuspass(m, x, 1);
-	return tw;
-}
-
-void
-drawbars(void)
-{
-	Monitor *m = NULL;
-
-	wl_list_for_each(m, &mons, link)
-		drawbar(m);
-}
-
-void
 focusclient(Client *c, int lift)
 {
 	struct wlr_surface *old = seat->keyboard_state.focused_surface;
@@ -2214,7 +1722,6 @@ focusclient(Client *c, int lift)
             }
 		}
 	}
-	drawbars();
 
 	if (!c) {
 		/* With no client, all we have left is to clear focus */
@@ -2397,8 +1904,6 @@ handlesig(int signo)
 		while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
 			if (pid == child_pid)
 				child_pid = -1;
-			if (pid == status_pid)
-				status_pid = -1;
 			if (!(p = autostart_pids))
 				continue;
 			lim = &p[autostart_len];
@@ -2530,13 +2035,6 @@ keypress(struct wl_listener *listener, void *data)
 	}
 
 	wlr_idle_notifier_v1_notify_activity(idle_notifier, seat);
-
-	/* an open popup menu takes every key */
-	if (popup_active()) {
-		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED && nsyms > 0)
-			popup_key(syms[0]);
-		return;
-	}
 
 	/* On _press_ if there is no active screen locker,
 	 * attempt to process a compositor keybinding. */
@@ -2691,7 +2189,6 @@ mapnotify(struct wl_listener *listener, void *data)
 	} else {
 		applyrules(c);
 	}
-	drawbars();
 
 unset_fullscreen:
 	m = c->mon ? c->mon : xytomon(c->geom.x, c->geom.y);
@@ -2857,12 +2354,6 @@ motionnotify(uint32_t time, struct wlr_input_device *device, double dx, double d
 		if (sloppyfocus)
 			selmon = xytomon(cursor->x, cursor->y);
 	}
-
-	if (popup_active()) {
-		popup_motion(cursor->x, cursor->y);
-		return;
-	}
-	tip_motion(cursor->x, cursor->y);
 
 	/* Update drag icon's position */
 	wlr_scene_node_set_position(&drag_icon->node, (int)round(cursor->x), (int)round(cursor->y));
@@ -3209,7 +2700,6 @@ run(char *startup_cmd)
 	if (fd_set_nonblock(STDOUT_FILENO) < 0)
 		close(STDOUT_FILENO);
 
-	drawbars();
 
 	/* At this point the outputs are initialized, choose initial selmon based on
 	 * cursor position, and set default cursor image */
@@ -3289,7 +2779,6 @@ scratchpad_float_done:;
 			(p && p->isfullscreen) ? LyrFS
 			: c->isfloating ? LyrFloat : LyrTile]);
 	arrange(c->mon);
-	drawbars();
 }
 
 void
@@ -3313,7 +2802,6 @@ setfullscreen(Client *c, int fullscreen)
 		resize(c, c->prev, 0);
 	}
 	arrange(c->mon);
-	drawbars();
 }
 
 void
@@ -3337,7 +2825,6 @@ setlayout(const Arg *arg)
 		selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt] = (Layout *)arg->v;
 	strncpy(selmon->ltsymbol, selmon->lt[selmon->sellt]->symbol, sizeof(selmon->ltsymbol));
 	arrange(selmon);
-	drawbar(selmon);
 }
 
 /* arg > 1.0 will set mfact absolutely */
@@ -3661,19 +3148,6 @@ setup(void)
 	wl_signal_add(&output_mgr->events.apply, &output_mgr_apply);
 	wl_signal_add(&output_mgr->events.test, &output_mgr_test);
 
-	drwl_init();
-
-	status_event_source = wl_event_loop_add_fd(wl_display_get_event_loop(dpy),
-		startstatus(), WL_EVENT_READABLE, statusin, NULL);
-
-	bus_conn = dbus_bus_get(DBUS_BUS_SESSION, NULL);
-	if (!bus_conn)
-		die("Failed to connect to bus");
-	bus_source = startbus(bus_conn, event_loop);
-	if (!bus_source)
-		die("Failed to start listening to bus events");
-	if (showbar && showsystray)
-		watcher_start(&watcher, bus_conn, event_loop);
 	input_method_manager = wlr_input_method_manager_v2_create(dpy);
 	text_input_manager = wlr_text_input_manager_v3_create(dpy);
 	input_method_relay = input_method_relay_create();
@@ -3755,79 +3229,6 @@ startdrag(struct wl_listener *listener, void *data)
 	LISTEN_STATIC(&drag->icon->events.destroy, destroydragicon);
 }
 
-/* Runs status_cmd (if configured) with its stdout on a pipe, and returns the
- * fd to read status lines from: that pipe, or stdin when there is no command. */
-int
-startstatus(void)
-{
-	int p[2];
-
-	if (!status_cmd || !*status_cmd)
-		return STDIN_FILENO;
-	if (pipe(p) < 0) {
-		fprintf(stderr, "nullwl: status_cmd: pipe: %s\n", strerror(errno));
-		return STDIN_FILENO;
-	}
-	fcntl(p[0], F_SETFD, FD_CLOEXEC);
-	fcntl(p[1], F_SETFD, FD_CLOEXEC);
-	fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
-	if ((status_pid = fork()) < 0) {
-		fprintf(stderr, "nullwl: status_cmd: fork: %s\n", strerror(errno));
-		close(p[0]);
-		close(p[1]);
-		return STDIN_FILENO;
-	}
-	if (status_pid == 0) {
-		int nul = open("/dev/null", O_RDONLY);
-
-		setsid();
-		if (nul >= 0)
-			dup2(nul, STDIN_FILENO);
-		dup2(p[1], STDOUT_FILENO); /* dup2 drops O_CLOEXEC on the copy */
-		execl("/bin/sh", "/bin/sh", "-c", status_cmd, NULL);
-		_exit(127);
-	}
-	close(p[1]);
-	return p[0];
-}
-
-int
-statusin(int fd, unsigned int mask, void *data)
-{
-	char status[sizeof(stext)], *line, *end;
-	ssize_t n;
-
-	if (mask & WL_EVENT_ERROR) { /* the status program is gone; the bar keeps its last text */
-		wl_event_source_remove(status_event_source);
-		status_event_source = NULL;
-		return 0;
-	}
-
-	n = read(fd, status, sizeof(status) - 1);
-	if (n < 0 && errno != EWOULDBLOCK && errno != EAGAIN)
-		die("read:");
-	if (n <= 0) {
-		if (n == 0 || (mask & WL_EVENT_HANGUP)) { /* the status program ended */
-			wl_event_source_remove(status_event_source);
-			status_event_source = NULL;
-		}
-		return 0;
-	}
-	status[n] = '\0';
-	/* several lines may have piled up: show the newest complete one */
-	end = status + strcspn(status, "\0");
-	while (end > status && (end[-1] == '\n' || end[-1] == '\r'))
-		*--end = '\0';
-	line = strrchr(status, '\n');
-	line = line ? line + 1 : status;
-
-	strncpy(stext, line, sizeof(stext) - 1);
-	stext[sizeof(stext) - 1] = '\0';
-	drawbars();
-
-	return 0;
-}
-
 void
 swallow(Client *c, Client *toswallow)
 {
@@ -3876,7 +3277,6 @@ tag(const Arg *arg)
 	sel->tags = arg->ui & TAGMASK;
 	focusclient(focustop(selmon), 1);
 	arrange(selmon);
-	drawbars();
 }
 
 void
@@ -3965,15 +3365,6 @@ tile(Monitor *m)
 }
 
 void
-togglebar(const Arg *arg)
-{
-	wlr_scene_node_set_enabled(&selmon->scene_buffer->node,
-		!selmon->scene_buffer->node.enabled);
-	arrangelayers(selmon);
-	drawbars();
-}
-
-void
 togglefloating(const Arg *arg)
 {
 	Client *sel = focustop(selmon);
@@ -4034,7 +3425,6 @@ toggletag(const Arg *arg)
 	sel->tags = newtags;
 	focusclient(focustop(selmon), 1);
 	arrange(selmon);
-	drawbars();
 }
 
 void
@@ -4067,7 +3457,6 @@ toggleview(const Arg *arg)
 	selmon->tagset[selmon->seltags] = newtagset;
 	focusclient(focustop(selmon), 1);
 	arrange(selmon);
-	drawbars();
 }
 
 void
@@ -4148,7 +3537,6 @@ unmapnotify(struct wl_listener *listener, void *data)
 
 	wlr_scene_node_destroy(&c->scene->node);
 	client_surface(c)->data = NULL;
-	drawbars();
 	motionnotify(0, NULL, 0, 0, 0, 0);
 }
 
@@ -4251,13 +3639,6 @@ updatemons(struct wl_listener *listener, void *data)
 		}
 	}
 
-	if (stext[0] == '\0')
-		strncpy(stext, "nullwl-"VERSION, sizeof(stext));
-	wl_list_for_each(m, &mons, link) {
-		updatebar(m);
-		drawbar(m);
-	}
-
 	/* FIXME: figure out why the cursor image is at 0,0 after turning all
 	 * the monitors on.
 	 * Move the cursor image where it used to be. It does not generate a
@@ -4269,60 +3650,10 @@ updatemons(struct wl_listener *listener, void *data)
 }
 
 void
-updatebar(Monitor *m)
-{
-	size_t i;
-	int rw, rh;
-	char fontattrs[12];
-	Tray *tray;
-
-	wlr_output_transformed_resolution(m->wlr_output, &rw, &rh);
-	m->b.width = rw;
-	m->b.real_width = (int)((float)m->b.width / m->wlr_output->scale);
-
-	wlr_scene_node_set_enabled(&m->scene_buffer->node, m->wlr_output->enabled ? showbar : 0);
-
-	for (i = 0; i < LENGTH(m->pool); i++)
-		if (m->pool[i]) {
-			wlr_buffer_drop(&m->pool[i]->base);
-			m->pool[i] = NULL;
-		}
-
-	if (m->b.scale == m->wlr_output->scale && m->drw)
-		return;
-
-	popup_close(); /* it uses this font */
-	tip_reset();
-	drwl_font_destroy(m->drw->font);
-	snprintf(fontattrs, sizeof(fontattrs), "dpi=%.2f", 96. * m->wlr_output->scale);
-	if (!(drwl_font_create(m->drw, LENGTH(fonts), fonts, fontattrs)))
-		die("Could not load font");
-
-	m->b.scale = m->wlr_output->scale;
-	m->lrpad = m->drw->font->height;
-	m->b.height = m->drw->font->height + 2;
-	m->b.real_height = (int)((float)m->b.height / m->wlr_output->scale);
-
-	if (showsystray) {
-		if (m->tray)
-			destroytray(m->tray);
-		tray = createtray(m,
-		                  m->b.height, systrayspacing, colors[SchemeNorm], fonts, fontattrs,
-		                  &traynotify, &watcher);
-		if (!tray)
-			die("Couldn't create tray for monitor");
-		m->tray = tray;
-		wl_list_insert(&watcher.trays, &tray->link);
-	}
-}
-
-void
 updatetitle(struct wl_listener *listener, void *data)
 {
 	Client *c = wl_container_of(listener, c, set_title);
 	ipc_changed();
-	if (c == focustop(c->mon))
-		drawbars();
 }
 
 void
@@ -4336,7 +3667,6 @@ urgent(struct wl_listener *listener, void *data)
 
 	c->isurgent = 1;
 	ipc_changed();
-	drawbars();
 
 	if (client_surface(c)->mapped)
 		client_set_border_color(c, (float[])COLOR(colors[SchemeUrg][ColBorder]));
@@ -4374,7 +3704,6 @@ view(const Arg *arg)
 
 	focusclient(focustop(selmon), 1);
 	arrange(selmon);
-	drawbars();
 }
 
 void
@@ -4564,7 +3893,6 @@ sethints(struct wl_listener *listener, void *data)
 		return;
 
 	c->isurgent = xcb_icccm_wm_hints_get_urgency(c->surface.xwayland->hints);
-	drawbars();
 
 	if (c->isurgent && surface && surface->mapped)
 		client_set_border_color(c, (float[])COLOR(colors[SchemeUrg][ColBorder]));

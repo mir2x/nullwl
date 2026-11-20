@@ -9,10 +9,8 @@
  * dozens of things) therefore costs one pass, and a place that forgets to call
  * ipc_changed() can only delay an event, never produce a wrong one.
  */
-#include <cairo.h>
 
 #include "ipc.h"
-#include "systray/item.h"
 
 #define IPC_PROTOCOL 1
 
@@ -43,7 +41,6 @@ typedef struct {
 	MSnap *m;
 	size_t nm;
 	uint32_t focus;
-	int tray;
 } Snap;
 
 static Snap prevsnap;
@@ -124,7 +121,6 @@ snaptake(Snap *s)
 		ms->mfact = m->mfact;
 	}
 	s->focus = ipcfocusedid();
-	s->tray = watcher_get_n_items(&watcher);
 }
 
 /* ------------------------------------------------------------------ */
@@ -151,7 +147,6 @@ jstr(JBuf *b, const char *key, const char *v)
 	jb_str(b, v);
 }
 
-static void ipcjtrayplace(JBuf *b, Item *it);
 
 static void
 jclient(JBuf *b, const Client *c, uint32_t focusid)
@@ -374,10 +369,6 @@ ipcdiff(const Snap *old, const Snap *cur)
 			jb_printf(&b, "null");
 		emit("focus", &b);
 	}
-	if (old->tray != cur->tray) {
-		jb_init(&b); jb_printf(&b, "{"); jnum(&b, "items", cur->tray); jb_printf(&b, "}");
-		emit("tray", &b);
-	}
 }
 
 static void
@@ -442,10 +433,9 @@ cmdget(IpcClient *cl, const IpcReq *req)
 	JBuf b;
 	Client *c;
 	Monitor *m;
-	Item *it;
 
 	if (!what) {
-		ipc_reply_err(cl, "get: missing 'what' (monitors, clients, focused, tray, errors, options, actions)");
+		ipc_reply_err(cl, "get: missing 'what' (monitors, clients, focused, errors, options, actions)");
 		return;
 	}
 	jb_init(&b);
@@ -462,25 +452,6 @@ cmdget(IpcClient *cl, const IpcReq *req)
 			jclient(&b, c, focus);
 		else
 			jb_printf(&b, "null");
-	} else if (!strcmp(what, "tray")) {
-		jb_printf(&b, "[");
-		wl_list_for_each(it, &watcher.items, link) {
-			jb_sep(&b);
-			jb_printf(&b, "{");
-			jstr(&b, "bus_name", it->busname);
-			jstr(&b, "object", it->busobj);
-			jstr(&b, "app_id", it->appid);
-			jstr(&b, "title", it->title);
-			jstr(&b, "status", it->status == ItemPassive ? "passive" : it->status == ItemAttention ? "attention" : "active");
-			jstr(&b, "icon_name", it->icon_name);
-			jstr(&b, "icon_source", it->icon_source); /* theme, pixmap, or none (a letter is drawn) */
-			jbool(&b, "has_menu", item_has_menu(it));
-			jbool(&b, "menu_only", it->is_menu);
-			jbool(&b, "ready", it->ready);
-			ipcjtrayplace(&b, it);
-			jb_printf(&b, "}");
-		}
-		jb_printf(&b, "]");
 	} else if (!strcmp(what, "modifiers")) {
 		struct wlr_keyboard *kb = wlr_seat_get_keyboard(seat);
 		jb_printf(&b, "%u", kb ? (unsigned)wlr_keyboard_get_modifiers(kb) : 0u);
@@ -539,7 +510,7 @@ cmddispatch(IpcClient *cl, const IpcReq *req)
 		ipc_reply_err(cl, "dispatch: unknown action '%s' (try: get actions)", name);
 		return;
 	}
-	/* 'monitor' makes it that output's action (a bar click on an unfocused output),
+	/* 'monitor' makes it that output's action (e.g. an external bar's click on an unfocused output),
 	 * 'window' is the target of window actions such as togglewin */
 	if (monname) {
 		wl_list_for_each(mon, &mons, link)
@@ -645,70 +616,6 @@ cmdfocus(IpcClient *cl, const IpcReq *req, int close)
 	ipc_reply_ok(cl, NULL);
 }
 
-static void popup_ipc(IpcClient *cl, const IpcReq *req); /* popup.h */
-
-/* Where a tray item is drawn on the selected monitor (layout coordinates), the
- * text a hover would show, and its position among the shown icons. */
-static void
-ipcjtrayplace(JBuf *b, Item *it)
-{
-	Monitor *m = selmon;
-	unsigned idx = 0;
-	Item *o;
-	const char *title = NULL, *text = NULL;
-
-	if (!item_visible(it) || !m || !m->tray) {
-		jnum(b, "index", -1);
-		return;
-	}
-	wl_list_for_each(o, &watcher.items, link) {
-		if (o == it)
-			break;
-		if (item_visible(o))
-			idx++;
-	}
-	jnum(b, "index", idx);
-	jb_key(b, "rect");
-	jb_printf(b, "{");
-	jnum(b, "x", m->m.x + lround((m->b.width - tray_get_width(m->tray) + tray_item_x(m->tray, (int)idx)) / (double)m->wlr_output->scale));
-	jnum(b, "y", m->m.y + (topbar ? 0 : m->m.height - m->b.real_height));
-	jnum(b, "w", lround(tray_get_icon_width(m->tray) / (double)m->wlr_output->scale));
-	jnum(b, "h", m->b.real_height);
-	jb_printf(b, "}");
-	if (tray_tooltip(m->tray, idx, &title, &text)) {
-		jstr(b, "tooltip_title", title);
-		jstr(b, "tooltip_text", text);
-	}
-}
-
-/* Debugging aid: write what the tray currently looks like to a PNG. */
-static void
-cmddumptray(IpcClient *cl, const IpcReq *req)
-{
-	const char *path = ipc_req_get(req, "path");
-	Tray *t = selmon ? selmon->tray : NULL;
-	cairo_surface_t *s;
-	int w, h;
-
-	if (!path || !*path) {
-		ipc_reply_err(cl, "dump-tray: needs a 'path'");
-		return;
-	}
-	if (!t || !t->image) {
-		ipc_reply_err(cl, "dump-tray: the tray is empty");
-		return;
-	}
-	w = pixman_image_get_width(t->image);
-	h = pixman_image_get_height(t->image);
-	s = cairo_image_surface_create_for_data((unsigned char *)pixman_image_get_data(t->image),
-			CAIRO_FORMAT_ARGB32, w, h, pixman_image_get_stride(t->image));
-	if (cairo_surface_write_to_png(s, path) != CAIRO_STATUS_SUCCESS)
-		ipc_reply_err(cl, "dump-tray: cannot write %s", path);
-	else
-		ipc_reply_ok(cl, NULL);
-	cairo_surface_destroy(s);
-}
-
 static void
 ipchandler(IpcClient *cl, const IpcReq *req, void *data)
 {
@@ -734,10 +641,6 @@ ipchandler(IpcClient *cl, const IpcReq *req, void *data)
 		cmddispatch(cl, req);
 	} else if (!strcmp(cmd, "set")) {
 		cmdset(cl, req);
-	} else if (!strcmp(cmd, "popup")) {
-		popup_ipc(cl, req);
-	} else if (!strcmp(cmd, "dump-tray")) {
-		cmddumptray(cl, req);
 	} else if (!strcmp(cmd, "focus")) {
 		cmdfocus(cl, req, 0);
 	} else if (!strcmp(cmd, "close")) {

@@ -3,7 +3,7 @@
  * nullwlctl: talk to a running nullwl over its IPC socket.
  *
  *   nullwlctl version | reload
- *   nullwlctl get monitors|clients|focused|tray|errors|options|actions
+ *   nullwlctl get monitors|clients|focused|errors|options|actions
  *   nullwlctl dispatch ACTION [ARG...]      (or just: nullwlctl ACTION [ARG...])
  *   nullwlctl set OPTION VALUE
  *   nullwlctl focus ID | close ID
@@ -29,12 +29,10 @@ usage(void)
 {
 	fputs("usage: nullwlctl [-j] [-s socket] command [args...]\n"
 	      "  version | reload\n"
-	      "  get monitors|clients|focused|tray|errors|options|actions\n"
+	      "  get monitors|clients|focused|errors|options|actions\n"
 	      "  dispatch ACTION [ARG...]    (or: nullwlctl ACTION [ARG...])\n"
 	      "  set OPTION VALUE\n"
 	      "  focus ID | close ID\n"
-	      "  popup [state|key N|motion X Y|click X Y|scroll X Y D|dump F|close]  (the tray menu)\n"
-	      "  dump-tray FILE.png          (debugging: render the tray to a file)\n"
 	      "  subscribe [EVENT...]\n"
 	      "  raw JSON\n", stderr);
 	exit(2);
@@ -132,38 +130,6 @@ build_request(int argc, char **argv)
 		append_raw(&b, &len, &cap, ",\"value\":");
 		append_str(&b, &len, &cap, joined);
 		free(joined);
-	} else if (!strcmp(cmd, "popup")) {
-		/* popup [state] | key NAME | motion X Y | click X Y | scroll X Y D | dump FILE | close */
-		const char *op = argc > 1 ? argv[1] : "state";
-		const char *fields[3] = {0};
-		const char *names[3] = {0};
-		int n = 0, k;
-
-		if (!strcmp(op, "key")) { names[0] = "name"; n = 1; }
-		else if (!strcmp(op, "motion") || !strcmp(op, "click")) { names[0] = "x"; names[1] = "y"; n = 2; }
-		else if (!strcmp(op, "scroll")) { names[0] = "x"; names[1] = "y"; names[2] = "delta"; n = 3; }
-		else if (!strcmp(op, "dump")) { names[0] = "path"; n = 1; }
-		else if (!strcmp(op, "hover")) { names[0] = "x"; names[1] = "y"; n = 2; }
-		else if (strcmp(op, "state") && strcmp(op, "close") && strcmp(op, "tooltip"))
-			usage();
-		if (argc != 2 + n && !(n == 0 && argc <= 2))
-			usage();
-		append_str(&b, &len, &cap, "popup");
-		append_raw(&b, &len, &cap, ",\"op\":");
-		append_str(&b, &len, &cap, op);
-		for (k = 0; k < n; k++) {
-			fields[k] = argv[2 + k];
-			append_raw(&b, &len, &cap, ",\"");
-			append_raw(&b, &len, &cap, names[k]);
-			append_raw(&b, &len, &cap, "\":");
-			append_str(&b, &len, &cap, fields[k]);
-		}
-	} else if (!strcmp(cmd, "dump-tray")) {
-		if (argc != 2)
-			usage();
-		append_str(&b, &len, &cap, "dump-tray");
-		append_raw(&b, &len, &cap, ",\"path\":");
-		append_str(&b, &len, &cap, argv[1]);
 	} else if (!strcmp(cmd, "focus") || !strcmp(cmd, "close")) {
 		if (argc != 2)
 			usage();

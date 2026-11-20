@@ -12,32 +12,22 @@ NWLDEVCFLAGS = -g -Wpedantic -Wall -Wextra -Wdeclaration-after-statement \
 	-Wfloat-conversion
 
 # CFLAGS / LDFLAGS
-PKGS      = wayland-server xkbcommon libinput pixman-1 fcft dbus-1 cairo librsvg-2.0 $(XLIBS)
+PKGS      = wayland-server xkbcommon libinput $(XLIBS)
 NWLCFLAGS = `$(PKG_CONFIG) --cflags $(PKGS)` $(WLR_INCS) $(NWLCPPFLAGS) $(NWLDEVCFLAGS) $(CFLAGS)
 LDLIBS    = `$(PKG_CONFIG) --libs $(PKGS)` $(WLR_LIBS) -lm $(LIBS)
-
-TRAYOBJS = systray/watcher.o systray/tray.o systray/item.o systray/icon.o systray/menu.o systray/helpers.o systray/themeicon.o
-TRAYDEPS = systray/watcher.h systray/tray.h systray/item.h systray/icon.h systray/menu.h systray/helpers.h systray/themeicon.h
 
 all: nullwl nullwlctl
 nullwlctl: nullwlctl.c
 	$(CC) $(NWLDEVCFLAGS) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $(LDFLAGS) -o $@ nullwlctl.c
-nullwl: nullwl.o util.o conf.o ipc.o dbus.o $(TRAYOBJS) $(TRAYDEPS)
-	$(CC) nullwl.o util.o conf.o ipc.o dbus.o $(TRAYOBJS) $(NWLCFLAGS) $(LDFLAGS) $(LDLIBS) -o $@
-nullwl.o: nullwl.c popup.h client.h ime.h dbus.h conf.h rtconf.h ipc.h ipcstate.h config.h config.mk cursor-shape-v1-protocol.h \
+nullwl: nullwl.o util.o conf.o ipc.o
+	$(CC) nullwl.o util.o conf.o ipc.o $(NWLCFLAGS) $(LDFLAGS) $(LDLIBS) -o $@
+nullwl.o: nullwl.c client.h ime.h conf.h rtconf.h ipc.h ipcstate.h config.h config.mk cursor-shape-v1-protocol.h \
 	pointer-constraints-unstable-v1-protocol.h wlr-layer-shell-unstable-v1-protocol.h \
 	wlr-output-power-management-unstable-v1-protocol.h xdg-shell-protocol.h \
-	simple_scratchpad.h $(TRAYDEPS)
+	simple_scratchpad.h
 util.o: util.c util.h
 conf.o: conf.c conf.h
 ipc.o: ipc.c ipc.h
-dbus.o: dbus.c dbus.h
-systray/watcher.o: systray/watcher.c $(TRAYDEPS)
-systray/tray.o: systray/tray.c $(TRAYDEPS)
-systray/item.o: systray/item.c $(TRAYDEPS)
-systray/icon.o: systray/icon.c $(TRAYDEPS)
-systray/menu.o: systray/menu.c $(TRAYDEPS)
-systray/helpers.o: systray/helpers.c $(TRAYDEPS)
 
 # wayland-scanner is a tool which generates C headers and rigging for Wayland
 # protocols, which are specified in XML. wlroots requires you to rig these up
@@ -66,7 +56,7 @@ xdg-shell-protocol.h:
 config.h: config.def.h
 	cp config.def.h $@
 clean:
-	rm -f nullwl nullwlctl *.o *-protocol.h systray/*.o
+	rm -f nullwl nullwlctl *.o *-protocol.h
 
 dist: clean
 	mkdir -p nullwl-$(VERSION)

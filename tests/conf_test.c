@@ -28,6 +28,23 @@ int main(void)
 	assert(!strcmp(seen[2], "5:bind=SUPER, Return, spawn, foot -e sh -c 'x,y'"));
 	assert(conf_load("/nonexistent/x", h, NULL) == -1);
 
+	/* include: relative, nested, overridable, missing, cyclic */
+	{
+		FILE *g;
+		n = 0;
+		g = fopen("/tmp/nullwl_inc_b.conf", "w"); fputs("b = 2\nbad=1\n", g); fclose(g);
+		g = fopen("/tmp/nullwl_inc_a.conf", "w");
+		fputs("a = 1\ninclude = nullwl_inc_b.conf\na = 3\ninclude = /tmp/nullwl_inc_missing.conf\n", g);
+		fclose(g);
+		bad = conf_load("/tmp/nullwl_inc_a.conf", h, NULL);
+		assert(bad == 2); /* bad=1 inside the include, and the missing file */
+		assert(n == 4 && !strcmp(seen[0], "1:a=1") && !strcmp(seen[1], "1:b=2")
+		    && !strcmp(seen[3], "3:a=3")); /* order: file, include, rest of file */
+		g = fopen("/tmp/nullwl_inc_loop.conf", "w"); fputs("include = nullwl_inc_loop.conf\n", g); fclose(g);
+		assert(conf_load("/tmp/nullwl_inc_loop.conf", h, NULL) >= 1); /* stops, does not hang */
+		remove("/tmp/nullwl_inc_a.conf"); remove("/tmp/nullwl_inc_b.conf"); remove("/tmp/nullwl_inc_loop.conf");
+	}
+
 	uint32_t c; int b; long l; double d;
 	assert(!conf_parse_color("#2e7cf7", &c) && c == 0x2e7cf7ff);
 	assert(!conf_parse_color("0xdededeff", &c) && c == 0xdededeff);

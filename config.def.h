@@ -21,17 +21,10 @@ static int bypass_surface_visibility    = 0;  /* 1 means idle inhibitors will di
 static int smartgaps                    = 0;  /* 1 means no outer gap when there is only one window */
 static int monoclegaps                  = 0;  /* 1 means outer gaps in monocle layout */
 static unsigned int borderpx            = 1;  /* border pixel of windows */
-static unsigned int systrayspacing      = 2;  /* systray spacing */
-static int showsystray                  = 1;  /* 0 means no systray */
-static char *icon_theme                 = NULL; /* tray icon theme; NULL = the GTK setting */
-static char *status_cmd                 = NULL; /* program whose output lines are shown as the bar status; NULL = read stdin */
 static unsigned int gappih              = 10; /* horiz inner gap between windows */
 static unsigned int gappiv              = 10; /* vert inner gap between windows */
 static unsigned int gappoh              = 10; /* horiz outer gap between windows and screen edge */
 static unsigned int gappov              = 10; /* vert outer gap between windows and screen edge */
-static int showbar                      = 1;  /* 0 means no bar */
-static int topbar                       = 1;  /* 0 means bottom bar */
-static const char *fonts[]              = {"monospace:size=12"};
 static float rootcolor[]                = COLOR(0x242424ff);
 /* This conforms to the xdg-protocol. Set the alpha to zero to restore the old behavior */
 static float fullscreen_bg[]            = {0.0f, 0.0f, 0.0f, 1.0f}; /* You can also use glsl colors */
@@ -144,18 +137,7 @@ static const Key defkeys[] = {
 };
 
 static const Button defbuttons[] = {
-	{ ClkLtSymbol, 0,      BTN_LEFT,   setlayout,      {.v = &layouts[0]} },
-	{ ClkLtSymbol, 0,      BTN_RIGHT,  setlayout,      {.v = &layouts[2]} },
-	{ ClkTitle,    0,      BTN_LEFT,   togglewin,      {0} },
-	{ ClkStatus,   0,      BTN_MIDDLE, spawn,          {.v = termcmd} },
 	{ ClkClient,   MODKEY, BTN_LEFT,   moveresize,     {.ui = CurMove} },
 	{ ClkClient,   MODKEY, BTN_MIDDLE, togglefloating, {0} },
 	{ ClkClient,   MODKEY, BTN_RIGHT,  moveresize,     {.ui = CurResize} },
-	{ ClkTagBar,   0,      BTN_LEFT,   view,           {0} },
-	{ ClkTagBar,   0,      BTN_RIGHT,  toggleview,     {0} },
-	{ ClkTagBar,   MODKEY, BTN_LEFT,   tag,            {0} },
-	{ ClkTagBar,   MODKEY, BTN_RIGHT,  toggletag,      {0} },
-	{ ClkTray,     0,      BTN_LEFT,   trayactivate,   {0} },
-	{ ClkTray,     0,      BTN_MIDDLE, traysecondary,  {0} },
-	{ ClkTray,     0,      BTN_RIGHT,  traymenu,       {0} },
 };

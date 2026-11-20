@@ -12,8 +12,6 @@
 #include "conf.h"
 
 static void reloadconfig(const Arg *arg);
-static void popup_close(void);
-static void tip_reset(void);
 
 /* ------------------------------------------------------------------ */
 /* arena: everything the config file allocates, freed on every reload  */
@@ -121,14 +119,6 @@ static const Option options[] = {
 	OPT_COLOR("color.urg.fg",      SchemeUrg,  ColFg),
 	OPT_COLOR("color.urg.bg",      SchemeUrg,  ColBg),
 	OPT_COLOR("color.urg.border",  SchemeUrg,  ColBorder),
-	/* bar and tray (read at startup) */
-	{ "font",                     OptStr,    &fonts[0],                 FxRestart, 0, 0, NULL },
-	{ "showbar",                  OptBool,   &showbar,                  FxRestart, 0, 1, NULL },
-	{ "topbar",                   OptBool,   &topbar,                   FxRestart, 0, 1, NULL },
-	{ "showsystray",              OptBool,   &showsystray,              FxRestart, 0, 1, NULL },
-	{ "status_cmd",               OptStr,    &status_cmd,               FxRestart, 0, 0, NULL },
-	{ "icon_theme",               OptStr,    &icon_theme,               FxNone,    0, 0, NULL },
-	{ "systray_spacing",          OptUInt,   &systrayspacing,           FxRestart, 0, 100, NULL },
 	{ "cursor_size",              OptUInt,   &cursor_size,              FxRestart, 1, 512, NULL },
 	/* keyboard and pointer */
 	{ "repeat_rate",              OptInt,    &repeat_rate,              FxNone,    0, 1000, NULL },
@@ -248,7 +238,7 @@ setoption(const Option *o, char *val, const ConfPos *pos, int reload)
 /* ------------------------------------------------------------------ */
 /* actions                                                             */
 /* ------------------------------------------------------------------ */
-enum { ArgNone, ArgInt, ArgUInt, ArgIndex, ArgFloat, ArgTag, ArgShell, ArgLayout, ArgDir, ArgCursor };
+enum { ArgNone, ArgInt, ArgUInt, ArgFloat, ArgTag, ArgShell, ArgLayout, ArgDir, ArgCursor };
 
 typedef struct {
 	const char *name;
@@ -259,7 +249,6 @@ typedef struct {
 static const ActionDef actions[] = {
 	{ "spawn",             spawn,             ArgShell },
 	{ "zoom",              zoom,              ArgNone },
-	{ "togglebar",         togglebar,         ArgNone },
 	{ "focusstackvis",     focusstackvis,     ArgInt },
 	{ "focusstackhid",     focusstackhid,     ArgInt },
 	{ "hide",              hide,              ArgNone },
@@ -291,12 +280,9 @@ static const ActionDef actions[] = {
 	{ "quit",              quit,              ArgNone },
 	{ "chvt",              chvt,              ArgUInt },
 	{ "reload",            reloadconfig,      ArgNone },
-	/* mouse / bar actions */
+	/* mouse actions */
 	{ "togglewin",         togglewin,         ArgNone },
 	{ "moveresize",        moveresize,        ArgCursor },
-	{ "trayactivate",      trayactivate,      ArgIndex },
-	{ "traysecondary",     traysecondary,     ArgIndex },
-	{ "traymenu",          traymenu,          ArgIndex },
 };
 
 static const EnumName en_dir[] = {
@@ -337,12 +323,6 @@ parseargument(const ActionDef *a, char *s, Arg *arg, const ConfPos *pos)
 		return 0;
 	case ArgUInt:
 		if (conf_parse_long(s, 0, 1000000, &l)) { conf_error(pos, "%s: expected a positive integer, got '%s'", a->name, s); return -1; }
-		arg->ui = (uint32_t)l;
-		return 0;
-	case ArgIndex: /* optional: the bar fills it in when clicked */
-		if (!*s)
-			return 0;
-		if (conf_parse_long(s, 0, 1000000, &l)) { conf_error(pos, "%s: expected an item number, got '%s'", a->name, s); return -1; }
 		arg->ui = (uint32_t)l;
 		return 0;
 	case ArgFloat:
@@ -496,8 +476,7 @@ parsebindtags(char *val, const ConfPos *pos)
 }
 
 static const EnumName en_click_ctx[] = {
-	{"tag", ClkTagBar}, {"ltsymbol", ClkLtSymbol}, {"status", ClkStatus}, {"title", ClkTitle},
-	{"client", ClkClient}, {"root", ClkRoot}, {"tray", ClkTray}, {NULL, 0}};
+	{"client", ClkClient}, {"root", ClkRoot}, {NULL, 0}};
 static const EnumName en_button[] = {
 	{"btn_left", BTN_LEFT}, {"btn_right", BTN_RIGHT}, {"btn_middle", BTN_MIDDLE},
 	{"btn_side", BTN_SIDE}, {"btn_extra", BTN_EXTRA}, {NULL, 0}};
@@ -510,7 +489,7 @@ parsemousebind(char *val, const ConfPos *pos)
 	const ActionDef *a; Button b; int click, btn;
 
 	if (n < 4) { conf_error(pos, "mousebind: expected 'context, MODS, button, action[, argument]'"); return -1; }
-	if (enumlookup(en_click_ctx, f[0], &click)) { conf_error(pos, "mousebind: unknown context '%s' (tag, ltsymbol, status, title, client, root, tray)", f[0]); return -1; }
+	if (enumlookup(en_click_ctx, f[0], &click)) { conf_error(pos, "mousebind: unknown context '%s' (client, root)", f[0]); return -1; }
 	memset(&b, 0, sizeof b);
 	if (parsemods(f[1], &b.mod, pos))
 		return -1;
@@ -738,13 +717,8 @@ applyconfig(void)
 	Monitor *m;
 	Client *c, *sel;
 	PointerDev *pd;
-	Item *it;
 
 	wlr_log_init(log_level, NULL);
-	themeicon_set_theme(icon_theme);
-	item_theme_changed();
-	wl_list_for_each(it, &watcher.items, link)
-		item_refresh(it);
 	wlr_scene_rect_set_color(root_bg, rootcolor);
 	if (kb_group)
 		wlr_keyboard_set_repeat_info(&kb_group->wlr_group->keyboard, repeat_rate, repeat_delay);
@@ -763,7 +737,6 @@ applyconfig(void)
 	}
 	wl_list_for_each(m, &mons, link)
 		arrange(m);
-	drawbars();
 }
 
 static void
@@ -771,8 +744,6 @@ reloadconfig(const Arg *arg)
 {
 	int errors;
 
-	popup_close(); /* it holds a font the reload may replace */
-	tip_reset();
 	errors = loadconfig(1);
 
 	applyconfig();
