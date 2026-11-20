@@ -481,6 +481,9 @@ cmdget(IpcClient *cl, const IpcReq *req)
 			jb_printf(&b, "}");
 		}
 		jb_printf(&b, "]");
+	} else if (!strcmp(what, "modifiers")) {
+		struct wlr_keyboard *kb = wlr_seat_get_keyboard(seat);
+		jb_printf(&b, "%u", kb ? (unsigned)wlr_keyboard_get_modifiers(kb) : 0u);
 	} else if (!strcmp(what, "errors")) {
 		jb_printf(&b, "{");
 		jstr(&b, "file", cfgpath);
@@ -519,7 +522,10 @@ static void
 cmddispatch(IpcClient *cl, const IpcReq *req)
 {
 	const char *name = ipc_req_get(req, "action"), *arg = ipc_req_get(req, "arg");
+	const char *monname = ipc_req_get(req, "monitor"), *winid = ipc_req_get(req, "window");
 	const ActionDef *a;
+	Monitor *mon = NULL;
+	Client *win = NULL;
 	char err[200], *argcopy;
 	ConfPos pos = { "ipc", 0 };
 	Arg parsed;
@@ -533,6 +539,24 @@ cmddispatch(IpcClient *cl, const IpcReq *req)
 		ipc_reply_err(cl, "dispatch: unknown action '%s' (try: get actions)", name);
 		return;
 	}
+	/* 'monitor' makes it that output's action (a bar click on an unfocused output),
+	 * 'window' is the target of window actions such as togglewin */
+	if (monname) {
+		wl_list_for_each(mon, &mons, link)
+			if (!strcmp(mon->wlr_output->name, monname))
+				break;
+		if (&mon->link == &mons) {
+			ipc_reply_err(cl, "dispatch: no monitor '%s'", monname);
+			return;
+		}
+	}
+	if (winid) {
+		long id;
+		if (conf_parse_long(winid, 1, 0x7fffffff, &id) || !(win = clientbyid((uint32_t)id))) {
+			ipc_reply_err(cl, "dispatch: no window with id '%s'", winid);
+			return;
+		}
+	}
 	argcopy = xstrdup(arg);
 	conf_capture(err, sizeof err);
 	bad = parseargument(a, argcopy, &parsed, &pos);
@@ -543,6 +567,10 @@ cmddispatch(IpcClient *cl, const IpcReq *req)
 		return;
 	}
 	ipc_reply_ok(cl, NULL); /* before running it: some actions (quit) end the session */
+	if (mon && mon->wlr_output->enabled)
+		selmon = mon;
+	if (win && a->func == togglewin)
+		parsed.v = win;
 	a->func(&parsed);
 }
 
@@ -695,6 +723,8 @@ ipchandler(IpcClient *cl, const IpcReq *req, void *data)
 		jstr(&b, "name", "nullwl");
 		jstr(&b, "version", VERSION);
 		jnum(&b, "protocol", IPC_PROTOCOL);
+		jb_key(&b, "features");
+		jb_printf(&b, "[\"include\"]");
 		jb_printf(&b, "}");
 		ipc_reply_ok(cl, b.s);
 		jb_free(&b);

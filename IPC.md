@@ -21,9 +21,9 @@ arrays of those. A request line may be up to 64 KiB.
 
 | cmd | fields | reply data |
 |---|---|---|
-| `version` | | `{name, version, protocol}` |
-| `get` | `what`: `monitors` `clients` `focused` `tray` `errors` `options` `actions` | see below |
-| `dispatch` | `action`, optional `arg` | `null`. Runs any key-binding action (`get actions`) |
+| `version` | | `{name, version, protocol, features[]}`. `features` lists optional abilities, e.g. `include` (config `include = file`) |
+| `get` | `what`: `monitors` `clients` `focused` `tray` `modifiers` `errors` `options` `actions` | see below |
+| `dispatch` | `action`, optional `arg`, `monitor` (output name: act on that output, as a click on its bar does), `window` (id, for `togglewin`) | `null`. Runs any key-binding action (`get actions`) |
 | `set` | `option`, `value` | `null`. Changes an option live, until the next reload |
 | `focus` / `close` | `id` of a window | `null` |
 | `reload` | | `{errors, messages}` |
@@ -43,6 +43,7 @@ arrays of those. A request line may be up to 64 KiB.
 - `tray`: `[{bus_name, object, app_id, title, status, icon_name, icon_source, has_menu, menu_only, ready}]`.
   `status` is `passive` (hidden), `active` or `attention`; `icon_source` is `theme`, `pixmap` or `none`.
   Shown icons also have `index` (position among them), `rect` `{x,y,w,h}` (layout coordinates) and the hover text `tooltip_title` / `tooltip_text`.
+- `modifiers`: the keyboard modifier mask (shift 1, ctrl 4, alt 8, logo 64), for clients that handle clicks themselves.
 - `errors`: the file and the messages from the last (re)load, as `file:line: reason`.
 - `options`: every option with its current `value` and whether it is `restart`-only.
 

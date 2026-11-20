@@ -3177,10 +3177,11 @@ run(char *startup_cmd)
 	if (!socket)
 		die("startup: display_add_socket_auto");
 	setenv("WAYLAND_DISPLAY", socket, 1);
-	/* xdg-desktop-portal picks its backend from this; "wlroots" selects
-	 * xdg-desktop-portal-wlr (screenshots, screen sharing). Respect a value the
-	 * user already set. */
-	setenv("XDG_CURRENT_DESKTOP", "wlroots", 0);
+	/* xdg-desktop-portal picks its backend from this colon-separated list:
+	 * "wlroots" selects xdg-desktop-portal-wlr (screenshots, screen sharing),
+	 * and "nullwl" first lets users ship a nullwl-portals.conf. Respect a
+	 * value the user already set. */
+	setenv("XDG_CURRENT_DESKTOP", "nullwl:wlroots", 0);
 	ipcstart(socket);
 
 	/* Start the backend. This will enumerate outputs and inputs, become the DRM
@@ -3645,6 +3646,8 @@ setup(void)
             &new_virtual_pointer);
 
 	seat = wlr_seat_create(dpy, "seat0");
+	/* there is always a cursor, even before any input device shows up (headless, or virtual pointers) */
+	wlr_seat_set_capabilities(seat, WL_SEAT_CAPABILITY_POINTER);
 	wl_signal_add(&seat->events.request_set_cursor, &request_cursor);
 	wl_signal_add(&seat->events.request_set_selection, &request_set_sel);
 	wl_signal_add(&seat->events.request_set_primary_selection, &request_set_psel);
