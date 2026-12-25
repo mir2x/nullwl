@@ -400,6 +400,7 @@ static void toggletag(const Arg *arg);
 static void toggleview(const Arg *arg);
 static void togglewin(const Arg *arg);
 static void unlocksession(struct wl_listener *listener, void *data);
+static void unblocksignals(void);
 static void unmaplayersurfacenotify(struct wl_listener *listener, void *data);
 static void unmapnotify(struct wl_listener *listener, void *data);
 static void updatemons(struct wl_listener *listener, void *data);
@@ -744,6 +745,7 @@ autostartexec(void) {
 	for (p = autostart; *p; i++, p++) {
 		if ((autostart_pids[i] = fork()) == 0) {
 			signal(SIGTERM, SIG_DFL); /* so cleanup() can kill us if exec fails */
+			unblocksignals();
 			setsid();
 			execvp(*p, (char *const *)p);
 			/* die() can deadlock in a forked child of a threaded parent */
@@ -2733,6 +2735,7 @@ run(char *startup_cmd)
 			die("startup: fork:");
 		if (child_pid == 0) {
 			close(STDIN_FILENO);
+			unblocksignals();
 			setsid();
 			execl("/bin/sh", "/bin/sh", "-c", startup_cmd, NULL);
 			die("startup: execl:");
@@ -3274,6 +3277,7 @@ spawn(const Arg *arg)
 		close(STDIN_FILENO);
 		open("/dev/null", O_RDWR);
 		dup2(STDERR_FILENO, STDOUT_FILENO);
+		unblocksignals();
 		setsid();
 		execvp(((char **)arg->v)[0], (char **)arg->v);
 		_exit(1);
@@ -3551,6 +3555,17 @@ unlocksession(struct wl_listener *listener, void *data)
 {
 	SessionLock *lock = wl_container_of(listener, lock, unlock);
 	destroylock(lock, 1);
+}
+
+/* For forked children: wl_event_loop_add_signal() blocks SIGHUP in us, and exec
+ * would pass that mask on to every program we start. */
+void
+unblocksignals(void)
+{
+	sigset_t none;
+
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, NULL);
 }
 
 void
