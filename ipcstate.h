@@ -192,6 +192,8 @@ jmonitor(JBuf *b, Monitor *m)
 	jb_printf(b, "{");
 	jstr(b, "name", m->wlr_output->name);
 	jbool(b, "focused", m == selmon);
+	jbool(b, "enabled", m->wlr_output->enabled);
+	jbool(b, "virtual", wlr_output_is_headless(m->wlr_output));
 	jnum(b, "x", m->m.x);
 	jnum(b, "y", m->m.y);
 	jnum(b, "width", m->m.width);
@@ -616,6 +618,101 @@ cmdfocus(IpcClient *cl, const IpcReq *req, int close)
 	ipc_reply_ok(cl, NULL);
 }
 
+/* output create [WIDTH HEIGHT] | output remove NAME | output on|off NAME */
+static void
+cmdoutput(IpcClient *cl, const IpcReq *req)
+{
+	const char *act = ipc_req_get(req, "action"), *name = ipc_req_get(req, "name");
+	const char *ws = ipc_req_get(req, "width"), *hs = ipc_req_get(req, "height");
+	struct wlr_output_state state;
+	struct wlr_output *o;
+	const MonitorRule *r;
+	Monitor *m = NULL;
+	long w = 1920, h = 1080;
+	int on, ok;
+	JBuf b;
+
+	if (!act) {
+		ipc_reply_err(cl, "output: missing 'action' (create, remove, on, off)");
+		return;
+	}
+	if (!strcmp(act, "create")) {
+		if (!headless_backend) {
+			ipc_reply_err(cl, "output: virtual outputs are unavailable");
+			return;
+		}
+		if ((ws && conf_parse_long(ws, 64, 16384, &w)) || (hs && conf_parse_long(hs, 64, 16384, &h))) {
+			ipc_reply_err(cl, "output: width and height must be 64..16384");
+			return;
+		}
+		if (!(o = wlr_headless_add_output(headless_backend, (unsigned)w, (unsigned)h))) {
+			ipc_reply_err(cl, "output: could not create a %ldx%ld output", w, h);
+			return;
+		}
+		/* createmon() ran from the new_output signal; it fails without a renderer */
+		if (!o->data) {
+			wlr_output_destroy(o);
+			ipc_reply_err(cl, "output: could not set up rendering for the new output");
+			return;
+		}
+		updatemons(NULL, NULL);
+		jb_init(&b);
+		jb_printf(&b, "{");
+		jstr(&b, "name", o->name);
+		jb_printf(&b, "}");
+		ipc_reply_ok(cl, b.s);
+		jb_free(&b);
+		return;
+	}
+	if (strcmp(act, "remove") && strcmp(act, "on") && strcmp(act, "off")) {
+		ipc_reply_err(cl, "output: unknown action '%s' (create, remove, on, off)", act);
+		return;
+	}
+	if (!name) {
+		ipc_reply_err(cl, "output %s: needs an output 'name' (see: get monitors)", act);
+		return;
+	}
+	wl_list_for_each(m, &mons, link)
+		if (!strcmp(m->wlr_output->name, name))
+			break;
+	if (&m->link == &mons) {
+		ipc_reply_err(cl, "output: no output '%s'", name);
+		return;
+	}
+	if (!strcmp(act, "remove")) {
+		if (!wlr_output_is_headless(m->wlr_output)) {
+			ipc_reply_err(cl, "output remove: '%s' is not virtual (use: output off)", name);
+			return;
+		}
+		wlr_output_destroy(m->wlr_output); /* cleanupmon() moves its windows */
+		updatemons(NULL, NULL);
+		ipc_reply_ok(cl, NULL);
+		return;
+	}
+	on = !strcmp(act, "on");
+	wlr_output_state_init(&state);
+	wlr_output_state_set_enabled(&state, on);
+	if (on && !m->wlr_output->current_mode && wlr_output_preferred_mode(m->wlr_output))
+		wlr_output_state_set_mode(&state, wlr_output_preferred_mode(m->wlr_output));
+	ok = wlr_output_commit_state(m->wlr_output, &state);
+	wlr_output_state_finish(&state);
+	if (!ok) {
+		ipc_reply_err(cl, "output: could not turn '%s' %s", name, act);
+		return;
+	}
+	m->asleep = 0;
+	/* back where its monitor rule puts it, rather than wherever there is room */
+	if (on)
+		for (r = monrules; r < monrules + nmonrules; r++)
+			if (!r->name || strstr(m->wlr_output->name, r->name)) {
+				if (r->x != -1 || r->y != -1)
+					wlr_output_layout_add(output_layout, m->wlr_output, r->x, r->y);
+				break;
+			}
+	updatemons(NULL, NULL);
+	ipc_reply_ok(cl, NULL);
+}
+
 static void
 ipchandler(IpcClient *cl, const IpcReq *req, void *data)
 {
@@ -631,7 +728,7 @@ ipchandler(IpcClient *cl, const IpcReq *req, void *data)
 		jstr(&b, "version", VERSION);
 		jnum(&b, "protocol", IPC_PROTOCOL);
 		jb_key(&b, "features");
-		jb_printf(&b, "[\"include\"]");
+		jb_printf(&b, headless_backend ? "[\"include\",\"virtual-output\"]" : "[\"include\"]");
 		jb_printf(&b, "}");
 		ipc_reply_ok(cl, b.s);
 		jb_free(&b);
@@ -641,6 +738,8 @@ ipchandler(IpcClient *cl, const IpcReq *req, void *data)
 		cmddispatch(cl, req);
 	} else if (!strcmp(cmd, "set")) {
 		cmdset(cl, req);
+	} else if (!strcmp(cmd, "output")) {
+		cmdoutput(cl, req);
 	} else if (!strcmp(cmd, "focus")) {
 		cmdfocus(cl, req, 0);
 	} else if (!strcmp(cmd, "close")) {

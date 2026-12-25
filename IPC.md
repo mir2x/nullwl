@@ -26,6 +26,7 @@ arrays of those. A request line may be up to 64 KiB.
 | `dispatch` | `action`, optional `arg`, `monitor` (output name: act on that output, for an external bar clicked on an unfocused output), `window` (id, for `togglewin`) | `null`. Runs any key-binding action (`get actions`) |
 | `set` | `option`, `value` | `null`. Changes an option live, until the next reload |
 | `focus` / `close` | `id` of a window | `null` |
+| `output` | `action`: `create` (optional `width`, `height`, default 1920x1080), `remove`, `on`, `off`; `name` for all but `create` | `create`: `{name}` of the new virtual output; others `null`. Virtual outputs exist only in the compositor (e.g. a screen for a remote desktop client); only they can be removed, physical ones are turned on/off. Feature `virtual-output` |
 | `reload` | | `{errors, messages}` |
 | `subscribe` | optional `events`: list of event names | `null`, then events follow |
 
@@ -34,7 +35,7 @@ arrays of those. A request line may be up to 64 KiB.
 
 ### `get`
 
-- `monitors`: `name focused x y width height scale tagset occupied urgent tags[] layout symbol nmaster mfact gaps{}`.
+- `monitors`: `name focused enabled virtual x y width height scale tagset occupied urgent tags[] layout symbol nmaster mfact gaps{}`.
   `tagset`, `occupied` and `urgent` are bit masks, bit 0 = tag 1.
 - `clients` / `focused`: `id app_id title pid monitor tags floating fullscreen hidden urgent focused xwayland x y width height`.
   `id` is stable for the life of the window.

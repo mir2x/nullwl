@@ -7,6 +7,7 @@
  *   nullwlctl dispatch ACTION [ARG...]      (or just: nullwlctl ACTION [ARG...])
  *   nullwlctl set OPTION VALUE
  *   nullwlctl focus ID | close ID
+ *   nullwlctl output create [WxH] | output remove NAME | output on|off NAME
  *   nullwlctl subscribe [EVENT...]          (streams events until interrupted)
  *   nullwlctl raw '{"cmd":"version"}'
  *
@@ -33,6 +34,7 @@ usage(void)
 	      "  dispatch ACTION [ARG...]    (or: nullwlctl ACTION [ARG...])\n"
 	      "  set OPTION VALUE\n"
 	      "  focus ID | close ID\n"
+	      "  output create [WxH] | output remove NAME | output on|off NAME\n"
 	      "  subscribe [EVENT...]\n"
 	      "  raw JSON\n", stderr);
 	exit(2);
@@ -130,6 +132,27 @@ build_request(int argc, char **argv)
 		append_raw(&b, &len, &cap, ",\"value\":");
 		append_str(&b, &len, &cap, joined);
 		free(joined);
+	} else if (!strcmp(cmd, "output")) {
+		/* output create [WIDTHxHEIGHT] | output remove NAME | output on|off NAME */
+		if (argc < 2)
+			usage();
+		append_str(&b, &len, &cap, "output");
+		append_raw(&b, &len, &cap, ",\"action\":");
+		append_str(&b, &len, &cap, argv[1]);
+		if (!strcmp(argv[1], "create") && argc > 2) {
+			char ws[16], hs[16];
+			if (argc != 3 || sscanf(argv[2], "%15[0-9]x%15[0-9]", ws, hs) != 2)
+				usage();
+			append_raw(&b, &len, &cap, ",\"width\":");
+			append_str(&b, &len, &cap, ws);
+			append_raw(&b, &len, &cap, ",\"height\":");
+			append_str(&b, &len, &cap, hs);
+		} else if (strcmp(argv[1], "create")) {
+			if (argc != 3)
+				usage();
+			append_raw(&b, &len, &cap, ",\"name\":");
+			append_str(&b, &len, &cap, argv[2]);
+		}
 	} else if (!strcmp(cmd, "focus") || !strcmp(cmd, "close")) {
 		if (argc != 2)
 			usage();

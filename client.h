@@ -248,6 +248,23 @@ client_is_float_type(Client *c)
 			|| state.min_height == state.max_height));
 }
 
+/* An X11 window whose size hints pin its height or width to zero asks not to be
+ * seen (X has no zero-sized windows), e.g. the Android emulator's idle
+ * virtual scene controls. Showing it would paint an empty box. */
+static inline int
+client_is_collapsed(Client *c)
+{
+#ifdef XWAYLAND
+	if (client_is_x11(c)) {
+		xcb_size_hints_t *h = c->surface.xwayland->size_hints;
+		return h && (h->flags & XCB_ICCCM_SIZE_HINT_P_MAX_SIZE)
+				&& ((h->max_width > 0 && h->max_height == 0)
+					|| (h->max_height > 0 && h->max_width == 0));
+	}
+#endif
+	return 0;
+}
+
 static inline int
 client_is_rendered_on_mon(Client *c, Monitor *m)
 {

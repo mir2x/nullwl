@@ -15,7 +15,9 @@
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
+#include <wlr/backend/headless.h>
 #include <wlr/backend/libinput.h>
+#include <wlr/backend/multi.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_alpha_modifier_v1.h>
@@ -79,7 +81,12 @@
 #define MAX(A, B)               ((A) > (B) ? (A) : (B))
 #define MIN(A, B)               ((A) < (B) ? (A) : (B))
 #define CLEANMASK(mask)         (mask & ~WLR_MODIFIER_CAPS)
-#define VISIBLEON(C, M)         ((M) && (C)->mon == (M) && ((C)->tags & (M)->tagset[(M)->seltags]) && !(C)->ishidden && !(C)->swallowedby)
+/* tag-switch debug trace -> stderr (~/.cache/nullwl.log), see "TAGDBG" */
+#define TAGDBG(...) do { struct timespec _t; struct tm _tm; \
+	clock_gettime(CLOCK_REALTIME, &_t); localtime_r(&_t.tv_sec, &_tm); \
+	fprintf(stderr, "TAGDBG %02d:%02d:%02d.%03ld ", _tm.tm_hour, _tm.tm_min, _tm.tm_sec, _t.tv_nsec / 1000000); \
+	fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
+#define VISIBLEON(C, M)         ((M) && (C)->mon == (M) && ((C)->tags & (M)->tagset[(M)->seltags]) && !(C)->ishidden && !(C)->swallowedby && !client_is_collapsed(C))
 #define VISIBLE(C, M)           ((M) && (C)->mon == (M) && ((C)->tags & (M)->tagset[(M)->seltags]))
 #define LENGTH(X)               (sizeof X / sizeof X[0])
 #define TAGMASK                 ((1u << LENGTH(tags)) - 1)
@@ -366,6 +373,7 @@ static void setfullscreen(Client *c, int fullscreen);
 static void setgaps(int oh, int ov, int ih, int iv);
 static void setlayout(const Arg *arg);
 static void setmfact(const Arg *arg);
+static void placetransient(Client *c, Client *par, struct wlr_box *box);
 static void setmon(Client *c, Monitor *m, uint32_t newtags);
 static void setpsel(struct wl_listener *listener, void *data);
 static void setruleisfloating(const Arg *arg);
@@ -435,6 +443,8 @@ static struct wlr_virtual_keyboard_manager_v1 *virtual_keyboard_mgr;
 static struct wlr_virtual_pointer_manager_v1 *virtual_pointer_mgr;
 static struct wlr_cursor_shape_manager_v1 *cursor_shape_mgr;
 static struct wlr_output_power_manager_v1 *power_mgr;
+/* holds the virtual outputs made by IPC "output create" (remote desktop); NULL if unavailable */
+static struct wlr_backend *headless_backend;
 
 static struct wlr_pointer_constraints_v1 *pointer_constraints;
 static struct wlr_relative_pointer_manager_v1 *relative_pointer_mgr;
@@ -620,9 +630,13 @@ arrange(Monitor *m)
 {
 	Client *c;
 
+	TAGDBG("arrange(%s) tagset=%u layout=%s enabled=%d", m->wlr_output->name,
+			m->tagset[m->seltags], m->lt[m->sellt]->symbol, m->wlr_output->enabled);
 	ipc_changed();
-	if (!m->wlr_output->enabled)
+	if (!m->wlr_output->enabled) {
+		TAGDBG("arrange: output disabled, skipping");
 		return;
+	}
 
 	wl_list_for_each(c, &clients, link) {
 		if (c->mon == m) {
@@ -654,6 +668,7 @@ arrange(Monitor *m)
 		m->lt[m->sellt]->arrange(m);
 	motionnotify(0, NULL, 0, 0, 0, 0);
 	checkidleinhibitor(NULL);
+	TAGDBG("arrange: done");
 }
 
 void
@@ -1281,7 +1296,9 @@ createmon(struct wl_listener *listener, void *data)
 	 * monitor supports only a specific set of modes. We just pick the
 	 * monitor's preferred mode; a more sophisticated compositor would let
 	 * the user configure it. */
-	wlr_output_state_set_mode(&state, wlr_output_preferred_mode(wlr_output));
+	/* virtual (headless) outputs have no modes: they keep the size they were made with */
+	if (wlr_output_preferred_mode(wlr_output))
+		wlr_output_state_set_mode(&state, wlr_output_preferred_mode(wlr_output));
 
 	/* Set up event listeners */
 	LISTEN(&wlr_output->events.frame, &m->frame, rendermon);
@@ -1994,6 +2011,10 @@ keybinding(uint32_t mods, xkb_keysym_t sym, xkb_keysym_t base)
 	 * processing.
 	 */
 	const Key *k;
+	int dbg = (xkb_keysym_to_lower(sym) >= XKB_KEY_1 && xkb_keysym_to_lower(sym) <= XKB_KEY_9)
+			|| (base >= XKB_KEY_1 && base <= XKB_KEY_9);
+	if (dbg)
+		TAGDBG("key sym=0x%x base=0x%x mods=0x%x (clean=0x%x)", sym, base, mods, CLEANMASK(mods));
 	for (k = keys; k < keys + nkeys; k++) {
 		/* match the symbol the key produced (e.g. exclam), or the key
 		 * itself without Shift (e.g. 1), so 'SHIFT, 1' works */
@@ -2001,7 +2022,11 @@ keybinding(uint32_t mods, xkb_keysym_t sym, xkb_keysym_t base)
 				&& (xkb_keysym_to_lower(sym) == xkb_keysym_to_lower(k->keysym)
 					|| (base != XKB_KEY_NoSymbol && xkb_keysym_to_lower(base) == xkb_keysym_to_lower(k->keysym)))
 				&& k->func) {
+			if (dbg)
+				TAGDBG("key matched bind mod=0x%x ui=%u -> calling", k->mod, k->arg.ui);
 			k->func(&k->arg);
+			if (dbg)
+				TAGDBG("key handler returned");
 			return 1;
 		}
 	}
@@ -2041,6 +2066,8 @@ keypress(struct wl_listener *listener, void *data)
 	if (!locked && event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 		for (i = 0; i < nsyms; i++)
 			handled = keybinding(mods, syms[i], base) || handled;
+	} else if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED && locked) {
+		TAGDBG("key press ignored: session locked");
 	}
 
 	if (handled && group->wlr_group->keyboard.repeat_info.delay > 0) {
@@ -2183,11 +2210,30 @@ mapnotify(struct wl_listener *listener, void *data)
 	 * we always consider floating, clients that have parent and thus
 	 * we set the same tags and monitor as its parent.
 	 * If there is no parent, apply rules */
-	if ((p = client_get_parent(c))) {
+	if ((p = client_get_parent(c)) && p->mon) {
 		c->isfloating = 1;
 		setmon(c, p->mon, p->tags);
 	} else {
+		/* the parent may not be mapped yet (the Android emulator maps its
+		 * toolbar first): place the child on its own until it is */
 		applyrules(c);
+		if (p && !c->isfloating)
+			setfloating(c, 1);
+	}
+
+	/* adopt children that were mapped before this window */
+	wl_list_for_each(w, &clients, link) {
+		struct wlr_box box;
+		if (w == c || !c->mon || client_get_parent(w) != c)
+			continue;
+		setmon(w, c->mon, c->tags);
+		w->tags = c->tags;
+		if (!w->isfloating)
+			setfloating(w, 1);
+		box = w->geom;
+		placetransient(w, c, &box);
+		resize(w, box, 0);
+		arrange(c->mon);
 	}
 
 unset_fullscreen:
@@ -2842,6 +2888,28 @@ setmfact(const Arg *arg)
 	arrange(selmon);
 }
 
+/* transient window: side toolbars/palettes sit beside their parent, dialogs
+ * are centred over it */
+void
+placetransient(Client *c, Client *par, struct wlr_box *box)
+{
+	Monitor *m = par->mon;
+	int side = 0;
+#ifdef XWAYLAND
+	side = client_is_x11(c) && wlr_xwayland_surface_has_window_type(
+			c->surface.xwayland, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY);
+#endif
+	if (side) {
+		box->x = par->geom.x + par->geom.width;
+		if (box->x + box->width > m->m.x + m->m.width)
+			box->x = par->geom.x - box->width;
+		box->y = par->geom.y;
+	} else {
+		box->x = par->geom.x + (par->geom.width - box->width) / 2;
+		box->y = par->geom.y + (par->geom.height - box->height) / 2;
+	}
+}
+
 void
 setmon(Client *c, Monitor *m, uint32_t newtags)
 {
@@ -2862,22 +2930,7 @@ setmon(Client *c, Monitor *m, uint32_t newtags)
 		c->tags = newtags ? newtags : m->tagset[m->seltags]; /* assign tags of target monitor */
 		par = client_get_parent(c);
 		if (par && par->mon == m && !par->isfullscreen && par->isfloating) {
-			/* transient window: side toolbars/palettes sit beside their
-			 * parent, dialogs are centred over it */
-			int side = 0;
-#ifdef XWAYLAND
-			side = client_is_x11(c) && wlr_xwayland_surface_has_window_type(
-					c->surface.xwayland, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY);
-#endif
-			if (side) {
-				c->prev.x = par->geom.x + par->geom.width;
-				if (c->prev.x + c->prev.width > m->m.x + m->m.width)
-					c->prev.x = par->geom.x - c->prev.width;
-				c->prev.y = par->geom.y;
-			} else {
-				c->prev.x = par->geom.x + (par->geom.width - c->prev.width) / 2;
-				c->prev.y = par->geom.y + (par->geom.height - c->prev.height) / 2;
-			}
+			placetransient(c, par, &c->prev);
 		} else {
 			c->prev.x = (m->w.width - c->prev.width) / 2 + m->m.x;
 			c->prev.y = (m->w.height - c->prev.height) / 2 + m->m.y;
@@ -2955,6 +3008,15 @@ setup(void)
 	 * if an X11 server is running. */
 	if (!(backend = wlr_backend_autocreate(event_loop, &session)))
 		die("couldn't create backend");
+	/* An empty headless backend next to the real one: IPC "output create"
+	 * adds virtual outputs to it, e.g. a screen only a remote desktop
+	 * client sees. It must join the multi backend before it starts. */
+	if (wlr_backend_is_multi(backend)
+			&& (headless_backend = wlr_headless_backend_create(event_loop))
+			&& !wlr_multi_backend_add(backend, headless_backend)) {
+		wlr_backend_destroy(headless_backend);
+		headless_backend = NULL;
+	}
 
 	/* Initialize the scene graph used to lay out windows */
 	scene = wlr_scene_create();
@@ -3677,8 +3739,13 @@ view(const Arg *arg)
 {
 	size_t i, tmptag;
 
-	if (!selmon || (arg->ui & TAGMASK) == selmon->tagset[selmon->seltags])
+	TAGDBG("view(ui=%u) enter: tagset=%u seltags=%u curtag=%u prevtag=%u selmon=%p",
+			arg->ui, selmon ? selmon->tagset[selmon->seltags] : 0, selmon ? selmon->seltags : 0,
+			selmon ? selmon->pertag->curtag : 0, selmon ? selmon->pertag->prevtag : 0, (void *)selmon);
+	if (!selmon || (arg->ui & TAGMASK) == selmon->tagset[selmon->seltags]) {
+		TAGDBG("view: early return (already on that tag, or no selmon)");
 		return;
+	}
 	selmon->seltags ^= 1; /* toggle sel tagset */
 	if (arg->ui & ~0) {
 		selmon->tagset[selmon->seltags] = arg->ui & TAGMASK;
@@ -3702,8 +3769,11 @@ view(const Arg *arg)
 	selmon->lt[selmon->sellt] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt];
 	selmon->lt[selmon->sellt^1] = selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt^1];
 
+	TAGDBG("view: tagset now=%u curtag=%u, focusing", selmon->tagset[selmon->seltags], selmon->pertag->curtag);
 	focusclient(focustop(selmon), 1);
+	TAGDBG("view: focus done, arranging");
 	arrange(selmon);
+	TAGDBG("view: done");
 }
 
 void
@@ -3844,6 +3914,8 @@ configurex11(struct wl_listener *listener, void *data)
 				event->x, event->y, event->width, event->height);
 		return;
 	}
+	if (client_is_collapsed(c) == c->scene->node.enabled)
+		arrange(c->mon); /* collapsed or expanded: update visibility */
 	if ((c->isfloating && c != grabc) || !c->mon->lt[c->mon->sellt]->arrange) {
 		resize(c, (struct wlr_box){.x = event->x - c->bw,
 				.y = event->y - c->bw, .width = event->width + c->bw * 2,
